@@ -4,7 +4,7 @@ import json
 import logging
 import os
 import re
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import numpy.typing as npt
@@ -31,8 +31,7 @@ EOS_TOKEN = 2
 
 def _run_session(session: ort.InferenceSession, feeds: dict[str, Any]) -> list[np.ndarray]:
     """Run an ONNX inference session and return results as numpy arrays."""
-    results: list[np.ndarray] = session.run(None, feeds)  # pyright: ignore[reportAssignmentType]
-    return results
+    return cast(list[np.ndarray], session.run(None, feeds))
 
 
 def _make_session(path: str, num_threads: int | None = None) -> ort.InferenceSession:

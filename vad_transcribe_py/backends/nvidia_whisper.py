@@ -70,7 +70,7 @@ class NvidiaWhisperBackend(TranscriberBase):
     def _init_service(self, api_key: str) -> None:
         """Build the Riva ASR service with NVCF function-id + bearer auth metadata."""
         try:
-            import riva.client  # pyright: ignore[reportMissingImports]
+            import riva.client
         except ImportError:
             raise ImportError(
                 "nvidia-riva-client is not installed. "

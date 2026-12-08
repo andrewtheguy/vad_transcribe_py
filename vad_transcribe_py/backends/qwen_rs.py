@@ -2,6 +2,7 @@
 
 import logging
 import os
+from typing import TYPE_CHECKING
 
 import numpy as np
 import numpy.typing as npt
@@ -20,6 +21,9 @@ from vad_transcribe_py.vad_processor import (
     QWEN_ASR_HARD_LIMIT_SECONDS,
     QWEN_ASR_SOFT_LIMIT_SECONDS,
 )
+
+if TYPE_CHECKING:
+    from qwencandle import QwenAsr
 
 logger = logging.getLogger(__name__)
 
@@ -76,7 +80,7 @@ class QwenASRRsBackend(TranscriberBase):
         self._condition = condition
         self._previous_text: str = ""
         self._prior_line: str = ""
-        self._model: object = None
+        self._model: QwenAsr | None = None
 
         self._load_model(model)
 
@@ -123,7 +127,7 @@ class QwenASRRsBackend(TranscriberBase):
         context = self._previous_text if self._condition else None
         used_prompt = context is not None and context != ""
 
-        text: str = self._model.transcribe(  # pyright: ignore[reportAttributeAccessIssue]
+        text = self._model.transcribe(
             audio,
             language=qwen_language,
             context=context,
@@ -132,7 +136,7 @@ class QwenASRRsBackend(TranscriberBase):
         prompt_retry = False
         if used_prompt and is_near_duplicate(text, self._prior_line):
             logger.info("Retrying segment without conditioning context (near-duplicate of prior)")
-            text = self._model.transcribe(  # pyright: ignore[reportAttributeAccessIssue]
+            text = self._model.transcribe(
                 audio,
                 language=qwen_language,
                 context=None,
