@@ -75,6 +75,7 @@ class FileLock:
 
     def _acquire_lock_windows(self) -> None:
         """Acquire lock using msvcrt (Windows)."""
+        assert sys.platform == "win32"
         import msvcrt
 
         assert self.lock_file is not None

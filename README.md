@@ -337,7 +337,7 @@ uv sync --group dev
 uv run ruff check
 
 # Type check
-uv run basedpyright
+uv run ty check
 
 # Run tests
 uv run pytest
