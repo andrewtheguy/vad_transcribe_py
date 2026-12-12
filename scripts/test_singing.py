@@ -1,54 +1,57 @@
-"""Format ``vad-transcribe-py transcribe`` JSONL from stdin, highlighting singing.
+"""Transcribe any source ffmpeg can read and highlight the lines flagged as singing.
 
-Usage (normally through scripts/test_singing.sh, which builds the whole pipeline):
+Usage (works from any directory):
 
-    ffmpeg -loglevel error -i SOURCE -ac 1 -ar 16000 -f wav - \\
-      | uv run vad-transcribe-py transcribe --stdin --flag-singing ... \\
-      | uv run python scripts/test_singing.py [SOURCE]
+    uv run --project /path/to/vad_transcribe_py \\
+      python /path/to/vad_transcribe_py/scripts/test_singing.py SOURCE \\
+      [--language en] [--backend qwen-asr-mlx] [--model NAME] \\
+      [--chinese-conversion traditional]
 
-Prints each transcript line as it arrives, singing ones marked with a note
-symbol (bold magenta on a terminal), then the merged singing ranges. SOURCE
-only names the saved JSONL: ``<file name>.singing.jsonl`` for a file, or
-``<host>-<start time>.singing.jsonl`` for a URL (``stdin-<start time>`` when
-omitted).
+SOURCE is anything ffmpeg reads: a file, an http(s) URL, or a live stream such
+as an HLS .m3u8 (stop it with Ctrl-C). Runs
+
+    ffmpeg ... -f wav - | vad-transcribe-py transcribe --stdin --flag-singing ...
+
+and reads its JSONL. Prints each transcript line as it arrives, singing ones
+marked with a note symbol (bold magenta on a terminal), then the merged singing
+ranges. ffmpeg and transcribe logs go to a temp file, shown only if one fails.
 
 The JSONL is written as it arrives to ``<name>.singing.jsonl.partial`` in the
-current directory. Only when the stream ends with its ``stream_end`` record is
-it moved to ``<name>.singing.jsonl`` (``.singing-2.jsonl`` and so on if that
-exists, so nothing is overwritten); otherwise (Ctrl-C, a dropped live stream,
-a crash upstream) the ``.partial`` file stays with everything received.
-Ctrl-C is ignored here so the lines already sent are still read and saved.
+current directory, where ``<name>`` is the file name for a file, or
+``<host>-<start time>`` for a URL. Only when the stream ends with its
+``stream_end`` record and both ffmpeg and transcribe exited 0 is it moved to
+``<name>.singing.jsonl`` (``.singing-2.jsonl`` and so on if that exists, so
+nothing is overwritten); otherwise (Ctrl-C, a dropped live stream, a failure)
+the ``.partial`` file stays with everything received. ``stream_end`` alone
+cannot prove success: transcribe also writes it when ffmpeg fails partway,
+since it only sees EOF.
 
-``stream_end`` alone cannot prove success: transcribe also writes it when ffmpeg
-fails partway, since it only sees EOF. So test_singing.sh passes
-``--defer-finalize FILE``, which writes the ``.partial`` path to FILE instead of
-renaming it, and runs ``--finalize PARTIAL`` only after every pipeline stage
-exited successfully.
+Unlike a shell script, Python reads this whole file before running it, so
+editing it while a run is in progress does not break that run.
 """
 
 import argparse
 import itertools
 import json
 import os
-import re
 import signal
+import subprocess
 import sys
+import tempfile
 import time
+from collections import deque
 from urllib.parse import urlparse
 
-from vad_transcribe_py.cli import format_timestamp, singing_ranges
+from vad_transcribe_py.cli import TRANSCRIBE_BACKENDS, format_timestamp, singing_ranges
 
 PARTIAL_SUFFIX = ".partial"
 
 
-def output_stem(source: str | None) -> str:
-    """Name the JSONL after a file, or after a URL's host (or stdin) and the start time."""
-    started = time.strftime("%Y%m%d-%H%M%S")
-    if source is None:
-        return f"stdin-{started}"
+def output_stem(source: str) -> str:
+    """Name the JSONL after a file, or after a URL's host and the start time."""
     if "://" in source:
         host = (urlparse(source).hostname or "stream").split(".")[0]
-        return f"{host}-{started}"
+        return f"{host}-{time.strftime('%Y%m%d-%H%M%S')}"
     return os.path.splitext(os.path.basename(source))[0]
 
 
@@ -137,25 +140,56 @@ class TranscriptPrinter:
                             f"({count} segment{'s' if count != 1 else ''})"))
 
 
-def stem_of_partial(partial: str) -> str:
-    """``/dir/<stem>.singing[-N].jsonl.partial`` -> ``<stem>``."""
-    m = re.fullmatch(r"(.*)\.singing(?:-\d+)?\.jsonl" + re.escape(PARTIAL_SUFFIX), os.path.basename(partial))
-    if not m:
-        raise SystemExit(f"error: not a .singing.jsonl.partial file: {partial}")
-    return m.group(1)
+def transcribe_command(args: argparse.Namespace) -> list[str]:
+    """``vad-transcribe-py transcribe`` from this interpreter's environment."""
+    cmd = [sys.executable, "-m", "vad_transcribe_py.cli", "transcribe",
+           "--stdin", "--backend", args.backend, "--language", args.language,
+           "--chinese-conversion", args.chinese_conversion, "--flag-singing"]
+    if args.model is not None:
+        cmd += ["--model", args.model]
+    return cmd
 
 
-def format_stdin(source: str | None, defer_finalize: str | None) -> int:
-    """Save and print the JSONL on stdin; return the exit status."""
-    # Ctrl-C stops the upstream processes; keep reading so nothing they sent is lost.
-    signal.signal(signal.SIGINT, signal.SIG_IGN)
+def log_tail(path: str, lines: int = 20) -> str:
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return "".join(deque(f, maxlen=lines))
 
-    stem = output_stem(source)
+
+def run(args: argparse.Namespace) -> int:
+    """Run the pipeline, print and save its JSONL; return the exit status."""
+    # Ctrl-C reaches ffmpeg and transcribe too (same process group). Record it
+    # and keep reading so every line they still send is printed and saved.
+    # A Python handler, unlike SIG_IGN, is not inherited by the children.
+    interrupted = False
+
+    def on_sigint(signum, frame):
+        nonlocal interrupted
+        interrupted = True
+
+    signal.signal(signal.SIGINT, on_sigint)
+
+    stem = output_stem(args.source)
     printer = TranscriptPrinter(sys.stdout.isatty() and "NO_COLOR" not in os.environ)
-    with open_partial_jsonl(stem) as jsonl_file:
+    log_fd, log = tempfile.mkstemp(prefix="test_singing.", suffix=".log")
+    model = args.model or "its default model"
+    print(f"Loading {args.backend} ({model}) and transcribing {args.source} in {args.language} "
+          "(singing lines marked with ♪)", file=sys.stderr, flush=True)
+
+    with os.fdopen(log_fd, "wb") as log_file, open_partial_jsonl(stem) as jsonl_file:
         partial = jsonl_file.name
         print(f"Writing JSONL to {partial} (renamed when the stream ends)", file=sys.stderr, flush=True)
-        for line in sys.stdin:
+        ffmpeg = subprocess.Popen(
+            ["ffmpeg", "-nostdin", "-loglevel", "error", "-i", args.source,
+             "-ac", "1", "-ar", "16000", "-f", "wav", "-"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=log_file)
+        transcribe = subprocess.Popen(
+            transcribe_command(args),
+            stdin=ffmpeg.stdout, stdout=subprocess.PIPE, stderr=log_file,
+            env={**os.environ, "HF_HUB_DISABLE_PROGRESS_BARS": "1"})
+        ffmpeg.stdout.close()  # only transcribe reads it now; lets ffmpeg see SIGPIPE
+
+        for raw in transcribe.stdout:
+            line = raw.decode("utf-8", errors="replace")
             if not line.strip():
                 continue
             try:
@@ -166,39 +200,44 @@ def format_stdin(source: str | None, defer_finalize: str | None) -> int:
             jsonl_file.write(line if line.endswith("\n") else line + "\n")
             jsonl_file.flush()
             printer.handle(record)
+        transcribe.stdout.close()
+        statuses = (ffmpeg.wait(), transcribe.wait())
 
     printer.print_ranges()
+    sys.stdout.flush()  # keep the ranges ahead of any stderr log tail when piped
+    if interrupted or any(s in (130, -signal.SIGINT) for s in statuses):
+        os.unlink(log)
+        print(f"\nInterrupted; partial JSONL kept at {partial}")
+        return 130
+    if any(statuses):
+        print(f"ffmpeg/transcribe exited with status {statuses[0]}/{statuses[1]}; "
+              f"last lines of their log ({log}):", file=sys.stderr)
+        sys.stderr.write(log_tail(log))
+        print(f"\nNot finalized; partial JSONL kept at {partial}")
+        return 1
+    os.unlink(log)
     if not printer.ended:
         print(f"\nStream stopped before its end; partial JSONL kept at {partial}")
         return 1
-    if defer_finalize is not None:
-        with open(defer_finalize, "w", encoding="utf-8") as f:
-            f.write(partial)
-        return 0
     print(f"\nJSONL saved to {finalize_jsonl(partial, stem)}")
     return 0
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Format transcribe --stdin --flag-singing JSONL from stdin, highlighting singing.",
-        epilog="Usually run through scripts/test_singing.sh SOURCE.",
+        description="Transcribe SOURCE with --flag-singing and highlight the lines flagged as singing.",
     )
-    parser.add_argument("source", nargs="?", help="audio file or URL, only used to name the JSONL")
-    parser.add_argument("--defer-finalize", metavar="FILE",
-                        help="on a complete stream, write the .partial path to FILE instead of renaming it")
-    parser.add_argument("--finalize", metavar="PARTIAL",
-                        help="rename a finished .partial file to its final name, then exit (reads no stdin)")
-    args = parser.parse_args()
-
-    if args.finalize is not None:
-        if args.source is not None or args.defer_finalize is not None:
-            parser.error("--finalize takes no other arguments")
-        print(f"\nJSONL saved to {finalize_jsonl(args.finalize, stem_of_partial(args.finalize))}")
-        return
-    if sys.stdin.isatty():
-        parser.error("pipe transcribe --stdin JSONL into this, or use scripts/test_singing.sh SOURCE")
-    sys.exit(format_stdin(args.source, args.defer_finalize))
+    parser.add_argument("source", help="a file, URL or live stream ffmpeg can read")
+    parser.add_argument("--language", default="en",
+                        help="transcribe --language code, such as yue for Cantonese (default: en)")
+    parser.add_argument("--backend", choices=TRANSCRIBE_BACKENDS, default="qwen-asr-mlx",
+                        help="transcribe --backend (default: qwen-asr-mlx)")
+    parser.add_argument("--model", default=None,
+                        help="transcribe --model (default: the backend's default model)")
+    parser.add_argument("--chinese-conversion", choices=["none", "simplified", "traditional"],
+                        default="traditional",
+                        help="transcribe --chinese-conversion (default: traditional)")
+    sys.exit(run(parser.parse_args()))
 
 
 if __name__ == "__main__":
