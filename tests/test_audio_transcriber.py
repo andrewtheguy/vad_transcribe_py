@@ -1097,6 +1097,34 @@ def test_qwen_mlx_retry_without_system_prompt_when_output_near_duplicates_prior(
     assert segments[0].prompt_retry is True
 
 
+def test_qwen_mlx_retry_when_repeat_switches_chinese_script(monkeypatch):
+    """A repeat of the prior line in Traditional characters still triggers the retry."""
+    stub = _install_stub_mlx_audio(monkeypatch, ["心的練習曲。", "係。"])
+    backend = QwenASRMLXBackend(language="yue")
+    backend._previous_text = "心的练习曲。"
+    backend._prior_line = "心的练习曲。"
+
+    segments = backend.transcribe(np.zeros(16000, dtype=np.float32))
+
+    assert len(stub.calls) == 2
+    assert stub.calls[1]["system_prompt"] is None
+    assert segments[0].text == "係。"
+    assert segments[0].prompt_retry is True
+
+
+def test_is_near_duplicate_ignores_chinese_script():
+    from vad_transcribe_py._utils import is_near_duplicate
+
+    assert is_near_duplicate("心的練習曲。", "心的练习曲。")
+    assert is_near_duplicate(
+        "咦，聽落系唔靜止，身體好咁簡單，心靈好仲會真係可能係融光換法哦",
+        "咦，听落系唔静止，身体好咁简单，心灵好仲会真系可能系融光换法哦",
+    )
+    assert not is_near_duplicate("一朵花，我係。", "心的练习曲。")
+    assert is_near_duplicate("Hello World", "hello world")
+    assert not is_near_duplicate("hello world", "goodbye moon")
+
+
 def test_qwen_mlx_no_retry_when_no_system_prompt(monkeypatch):
     stub = _install_stub_mlx_audio(monkeypatch, ["hello world"])
     backend = QwenASRMLXBackend(language="en")
