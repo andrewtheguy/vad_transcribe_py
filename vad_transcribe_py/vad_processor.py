@@ -132,8 +132,8 @@ class SpeechDetector:
                 "soft_limit_seconds cannot exceed hard_limit_seconds."
             )
 
-        # Load Silero VAD model
-        self.vad_model = load_silero_vad()
+        # TorchScript loading is unsupported on Python 3.14+.
+        self.vad_model = load_silero_vad(onnx=True)
 
         # Window configuration
         self._window_size_samples = get_window_size_samples(self.sample_rate)
