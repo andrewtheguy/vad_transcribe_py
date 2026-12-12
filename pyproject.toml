@@ -6,7 +6,6 @@ authors = [{ name = "Andrew Chen", email = "hello@andrewtheguy.com" }]
 requires-python = ">=3.14"
 readme = "README.md"
 dependencies = [
-    "silero-vad>=6.3,<7",
     "argparse>=1.4.0,<2",
     "scipy>=1.14.1,<2",
     "python-dotenv>=1.0.1,<2",
@@ -37,9 +36,6 @@ explicit = true
 [tool.uv.sources]
 qwencandle = { index = "qwencandle" }
 
-[tool.hatch.metadata]
-allow-direct-references = true
-
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 python_files = ["test_*.py"]
@@ -49,10 +45,6 @@ addopts = [
     "-v",
     "--strict-markers",
     "--tb=short",
-]
-filterwarnings = [
-    # Ignore deprecation warnings from third-party libraries
-    "ignore::DeprecationWarning:silero_vad.*",
 ]
 
 [dependency-groups]
@@ -71,5 +63,11 @@ exclude = ["build", "dist", "tests", "scripts", "tmp"]
 allowed-unresolved-imports = ["mlx_audio.**", "riva.**"]
 
 [build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
+requires = ["maturin>=1.9.4,<2"]
+build-backend = "maturin"
+
+[tool.maturin]
+manifest-path = "native-helper/Cargo.toml"
+module-name = "vad_transcribe_py._native"
+python-packages = ["vad_transcribe_py"]
+include = ["native-helper/models/LICENSE"]

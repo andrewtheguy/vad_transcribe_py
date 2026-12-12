@@ -7,11 +7,24 @@ and state machine for detecting speech segments in audio streams.
 
 from collections import deque
 from collections.abc import Callable
+from pathlib import Path
 
 import numpy as np
 import numpy.typing as npt
-import torch
-from silero_vad import load_silero_vad
+import onnxruntime
+
+from vad_transcribe_py._native import SileroVad
+
+
+def _runtime_path() -> str:
+    """Reuse the shared library shipped with the ONNX Runtime wheel."""
+    capi = Path(onnxruntime.__file__).parent / "capi"
+    for pattern in ("libonnxruntime.so*", "libonnxruntime.*dylib", "onnxruntime.dll"):
+        for path in capi.glob(pattern):
+            return str(path)
+    raise RuntimeError(f"ONNX Runtime shared library missing from {capi}")
+
+
 
 # Default sample rate for VAD processing
 TARGET_SAMPLE_RATE = 16000
@@ -132,8 +145,7 @@ class SpeechDetector:
                 "soft_limit_seconds cannot exceed hard_limit_seconds."
             )
 
-        # TorchScript loading is unsupported on Python 3.14+.
-        self.vad_model = load_silero_vad(onnx=True)
+        self.vad_model = SileroVad(_runtime_path(), sample_rate)
 
         # Window configuration
         self._window_size_samples = get_window_size_samples(self.sample_rate)
@@ -199,8 +211,7 @@ class SpeechDetector:
 
     def _speech_probability(self, audio: npt.NDArray[np.float32]) -> float:
         """Silero speech probability for one window."""
-        audio_tensor = torch.from_numpy(audio)
-        return self.vad_model(audio_tensor, self.sample_rate).item()
+        return self.vad_model.probability(audio)
 
     def _start_segment(
         self,

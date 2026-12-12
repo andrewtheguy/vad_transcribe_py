@@ -32,7 +32,6 @@ from dataclasses import dataclass, field
 
 import numpy as np
 import numpy.typing as npt
-import torch
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +89,8 @@ class SingingScore:
 def _resolve_device(device: str | None) -> str:
     if device is not None:
         return "mps" if device == "metal" else device
+    import torch
+
     if torch.cuda.is_available():
         return "cuda"
     if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
@@ -150,18 +151,20 @@ class SingingDetector:
         self.music_id = label2id[MUSIC_LABEL]
         self.speech_id = label2id[SPEECH_LABEL]
 
-    @torch.inference_mode()
     def window_probs(self, audio: npt.NDArray[np.float32]) -> npt.NDArray[np.float32]:
         """Return per-window sigmoid scores, shape ``(n_windows, n_classes)``."""
-        windows = split_windows(audio)
-        batches = []
-        for i in range(0, len(windows), BATCH_WINDOWS):
-            inputs = self.feature_extractor(
-                windows[i:i + BATCH_WINDOWS], sampling_rate=SAMPLE_RATE, return_tensors="pt",
-            )
-            input_values = inputs["input_values"].to(self.device)
-            logits = self.model(input_values=input_values).logits
-            batches.append(torch.sigmoid(logits.float()).cpu().numpy())
+        import torch
+
+        with torch.inference_mode():
+            windows = split_windows(audio)
+            batches = []
+            for i in range(0, len(windows), BATCH_WINDOWS):
+                inputs = self.feature_extractor(
+                    windows[i:i + BATCH_WINDOWS], sampling_rate=SAMPLE_RATE, return_tensors="pt",
+                )
+                input_values = inputs["input_values"].to(self.device)
+                logits = self.model(input_values=input_values).logits
+                batches.append(torch.sigmoid(logits.float()).cpu().numpy())
         return np.concatenate(batches, axis=0)
 
     def score(self, audio: npt.NDArray[np.float32]) -> SingingScore:

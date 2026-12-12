@@ -14,7 +14,7 @@
 ## Features
 
 - **Streaming Audio Processing**: Audio is streamed from ffmpeg - never loads full file into memory
-- **Smart Voice Detection**: Uses Silero VAD to detect speech segments
+- **Smart Voice Detection**: Runs the bundled Silero VAD 6.3 model through Rust and ONNX Runtime on CPU. Splitting audio does not load PyTorch. The default Whisper backend and singing detection still use PyTorch.
 - **Flexible Backend Selection**: Choose between Whisper (default), Moonshine, Qwen3-ASR (Rust/MLX), GLM-ASR (Transformers/MLX), or Nemotron ASR backends
 - **File Transcription**: Process audio files to JSON transcripts
 - **Split Mode**: Save detected speech segments as Opus files
@@ -48,8 +48,8 @@ To install globally and run `vad-transcribe-py` directly:
 # From GitHub Pages index (recommended)
 uv tool install --extra-index-url https://andrewtheguy.github.io/vad_transcribe_py/simple/ 'vad-transcribe-py==VERSION'
 
-# From GitHub release wheel directly
-uv tool install "vad-transcribe-py @ https://github.com/andrewtheguy/vad_transcribe_py/releases/download/VERSION/vad_transcribe_py-VERSION-py3-none-any.whl"
+# From a GitHub release wheel (Apple Silicon example)
+uv tool install "vad-transcribe-py @ https://github.com/andrewtheguy/vad_transcribe_py/releases/download/VERSION/vad_transcribe_py-VERSION-cp314-abi3-macosx_11_0_arm64.whl"
 
 # Or from GitHub source directly
 uv tool install "vad-transcribe-py @ git+https://github.com/andrewtheguy/vad_transcribe_py.git@(ref, tag or branch)"
@@ -72,6 +72,10 @@ uv run --project /path/to/vad_transcribe_py vad-transcribe-py transcribe --file 
 ```
 
 ### Development
+
+Source builds require Rust 1.92+ and Cargo. Prebuilt wheels include the native
+extension and [Silero model](native-helper/models/README.md). After editing Rust
+or replacing the model, rebuild with `uv sync --reinstall-package vad-transcribe-py`.
 
 ```bash
 # Clone the repository

@@ -13,8 +13,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
-    runs-on: ubuntu-latest
+  build:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
@@ -26,6 +29,38 @@ jobs:
         with:
           python-version: "3.14"
           allow-prereleases: true
+
+      - name: Build native wheel
+        run: uv build --wheel
+
+      - name: Build source distribution
+        if: matrix.os == 'ubuntu-24.04'
+        run: uv build --sdist
+
+      - name: Smoke test installed VAD without PyTorch
+        shell: bash
+        run: |
+          uv pip install --system numpy onnxruntime
+          uv pip install --system --no-deps dist/*.whl
+          python -I -c 'import numpy as np; from vad_transcribe_py.vad_processor import SpeechDetector; SpeechDetector().process_window(np.zeros(512, dtype=np.float32), 0.0)'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.os }}
+          path: |
+            dist/*.whl
+            dist/*.tar.gz
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
 
       - name: Determine version
         id: version
@@ -49,9 +84,6 @@ jobs:
         run: |
           git tag "${{ steps.version.outputs.new }}"
           git push origin "${{ steps.version.outputs.new }}"
-
-      - name: Build wheel
-        run: uv build
 
       - name: Create GitHub release
         env:
