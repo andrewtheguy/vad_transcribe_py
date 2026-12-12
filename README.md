@@ -259,10 +259,10 @@ While transcribing, each flagged segment gets a `[SINGING] Segment N: possible s
 [SINGING]   00:08:20.384 -> 00:11:24.512 (18 segments)
 ```
 
-To try it on a file, `scripts/test_singing.sh` takes just the audio file and works from any directory. It transcribes with qwen-asr-mlx, Cantonese (`yue`), and traditional Chinese, and prints only the transcript lines, marking the ones flagged as singing with `♪` (bold magenta on a terminal), followed by the merged singing ranges. Logs are hidden. The JSONL transcript is saved in the current directory as `<audio name>.singing.jsonl`, or `.singing-2.jsonl` and so on if that file exists, so nothing is overwritten. Its path is printed at the start and the end.
+To try it, `scripts/test_singing.sh SOURCE [LANGUAGE [BACKEND]]` takes a file or URL ffmpeg can read and works from any directory. It transcribes in `LANGUAGE` (a `--language` code; default `en`) with `BACKEND` (a `--backend` name; default `qwen-asr-mlx`) at that backend's default model, writes Chinese as traditional, and prints only the transcript lines, marking the ones flagged as singing with `♪` (bold magenta on a terminal), followed by the merged singing ranges. Logs are hidden. The JSONL transcript is saved in the current directory as `<audio name>.singing.jsonl`, or `.singing-2.jsonl` and so on if that file exists, so nothing is overwritten. Its path is printed at the start and the end.
 
 ```bash
-/path/to/vad_transcribe_py/scripts/test_singing.sh episode.mp3
+/path/to/vad_transcribe_py/scripts/test_singing.sh episode.mp3 yue
 ```
 
 ```text
