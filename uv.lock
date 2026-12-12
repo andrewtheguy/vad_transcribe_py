@@ -1042,16 +1042,16 @@ wheels = [
 
 [[package]]
 name = "qwencandle"
-version = "0.0.11"
+version = "0.0.12"
 source = { registry = "https://andrewtheguy.github.io/qwencandle/simple/" }
 dependencies = [
     { name = "numpy" },
 ]
 wheels = [
-    { url = "https://github.com/andrewtheguy/qwencandle/releases/download/v0.0.11/qwencandle-0.0.11-cp39-abi3-macosx_11_0_arm64.whl" },
-    { url = "https://github.com/andrewtheguy/qwencandle/releases/download/v0.0.11/qwencandle-0.0.11-cp39-abi3-manylinux_2_38_x86_64.whl" },
-    { url = "https://github.com/andrewtheguy/qwencandle/releases/download/v0.0.11/qwencandle-0.0.11-cp39-abi3-manylinux_2_39_aarch64.whl" },
-    { url = "https://github.com/andrewtheguy/qwencandle/releases/download/v0.0.11/qwencandle-0.0.11-cp39-abi3-win_amd64.whl" },
+    { url = "https://github.com/andrewtheguy/qwencandle/releases/download/v0.0.12/qwencandle-0.0.12-cp39-abi3-linux_x86_64.whl" },
+    { url = "https://github.com/andrewtheguy/qwencandle/releases/download/v0.0.12/qwencandle-0.0.12-cp39-abi3-macosx_11_0_arm64.whl" },
+    { url = "https://github.com/andrewtheguy/qwencandle/releases/download/v0.0.12/qwencandle-0.0.12-cp39-abi3-manylinux_2_39_aarch64.whl" },
+    { url = "https://github.com/andrewtheguy/qwencandle/releases/download/v0.0.12/qwencandle-0.0.12-cp39-abi3-win_amd64.whl" },
 ]
 
 [[package]]
@@ -1593,7 +1593,7 @@ requires-dist = [
     { name = "onnxruntime", specifier = ">=1.24.4" },
     { name = "platformdirs", specifier = ">=4.9.6" },
     { name = "python-dotenv", specifier = ">=1.0.1,<2" },
-    { name = "qwencandle", specifier = "==0.0.11", index = "https://andrewtheguy.github.io/qwencandle/simple/" },
+    { name = "qwencandle", specifier = "==0.0.12", index = "https://andrewtheguy.github.io/qwencandle/simple/" },
     { name = "requests", specifier = ">=2.32" },
     { name = "scipy", specifier = ">=1.14.1,<2" },
     { name = "silero-vad", specifier = ">=6.3,<7" },
