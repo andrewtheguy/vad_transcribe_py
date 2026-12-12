@@ -19,7 +19,7 @@ dependencies = [
     "tqdm>=4.67.3",
     "filelock>=4.3.0",
     "requests>=2.32",
-    "qwencandle==0.0.11",
+    "qwencandle==0.0.12",
     "mlx-audio>=0.4.2; sys_platform == 'darwin'",
 ]
 
