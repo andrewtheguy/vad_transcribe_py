@@ -13,7 +13,7 @@
 # ffmpeg and transcribe logs go to a temp file, shown only if one fails. The JSONL is written
 # in the current directory as <name>.singing.jsonl.partial and renamed to
 # <name>.singing.jsonl (.singing-2.jsonl and so on if that exists) once the stream
-# ends; an interrupted run keeps the .partial file with everything received.
+# ends and every stage exited 0; an interrupted or failed run keeps the .partial file.
 set -uo pipefail
 if [[ $# -ne 1 || $1 == -h || $1 == --help ]]; then
     echo "usage: scripts/test_singing.sh SOURCE   (a file or URL ffmpeg can read)" >&2
@@ -21,7 +21,13 @@ if [[ $# -ne 1 || $1 == -h || $1 == --help ]]; then
 fi
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source=$1
+formatter=(uv run --quiet --project "$repo" python "$repo/scripts/test_singing.py")
 log="$(mktemp -t test_singing)"
+# The formatter writes the .partial path here when the JSONL ends with stream_end,
+# but transcribe writes stream_end on any EOF, even when ffmpeg failed partway,
+# so only this script decides, from every stage's status, whether to finalize.
+partial_path="$(mktemp -t test_singing_partial)"
+trap 'rm -f "$partial_path"' EXIT
 
 echo "Loading models and transcribing $source (singing lines marked with ♪)" >&2
 # Ctrl-C reaches every process in the pipeline; let this script outlive it to clean up.
@@ -31,21 +37,27 @@ trap ':' INT
         | HF_HUB_DISABLE_PROGRESS_BARS=1 uv run --quiet --project "$repo" vad-transcribe-py transcribe \
             --stdin --backend qwen-asr-mlx --language yue --chinese-conversion traditional \
             --flag-singing \
-        | uv run --quiet --project "$repo" python "$repo/scripts/test_singing.py" "$source" 2>&3
+        | "${formatter[@]}" --defer-finalize "$partial_path" "$source" 2>&3
     status=("${PIPESTATUS[@]}")
 } 3>&2 2>"$log"
+partial="$(cat "$partial_path")"  # empty unless the formatter saw stream_end
 
-# 130 = stopped by Ctrl-C: the formatter already reported the kept .partial file.
+# 130 = stopped by Ctrl-C.
 for s in "${status[@]}"; do
     if [[ $s -eq 130 ]]; then
         rm -f "$log"
+        [[ -n $partial ]] && echo "Interrupted; partial JSONL kept at $partial"
         exit 130
     fi
 done
 if [[ ${status[0]} -ne 0 || ${status[1]} -ne 0 ]]; then
     echo "ffmpeg/transcribe exited with status ${status[0]}/${status[1]}; last lines of their log ($log):" >&2
     tail -n 20 "$log" >&2
+    [[ -n $partial ]] && echo "Not finalized; partial JSONL kept at $partial"
     exit 1
 fi
 rm -f "$log"
-exit "${status[2]}"
+if [[ ${status[2]} -ne 0 ]]; then
+    exit "${status[2]}"  # the formatter already said the .partial file was kept
+fi
+exec "${formatter[@]}" --finalize "$partial"

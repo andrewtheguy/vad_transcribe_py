@@ -18,11 +18,19 @@ it moved to ``<name>.singing.jsonl`` (``.singing-2.jsonl`` and so on if that
 exists, so nothing is overwritten); otherwise (Ctrl-C, a dropped live stream,
 a crash upstream) the ``.partial`` file stays with everything received.
 Ctrl-C is ignored here so the lines already sent are still read and saved.
+
+``stream_end`` alone cannot prove success: transcribe also writes it when ffmpeg
+fails partway, since it only sees EOF. So test_singing.sh passes
+``--defer-finalize FILE``, which writes the ``.partial`` path to FILE instead of
+renaming it, and runs ``--finalize PARTIAL`` only after every pipeline stage
+exited successfully.
 """
 
+import argparse
 import itertools
 import json
 import os
+import re
 import signal
 import sys
 import time
@@ -87,6 +95,7 @@ class TranscriptPrinter:
         self.on = "\033[1;35m" if color else ""
         self.off = "\033[0m" if color else ""
         self.flags: list[tuple[float, float, bool]] = []
+        self.segments = 0  # VAD segments seen
         self.flagging = False  # whether any record carried a singing flag
         self.ended = False  # saw stream_end
         self._segment_start = 0.0
@@ -98,6 +107,7 @@ class TranscriptPrinter:
     def handle(self, record: dict) -> None:
         kind = record.get("type")
         if kind == "segment_start":
+            self.segments += 1
             self._segment_start = record["timestamp_ms"] / 1000
             self._segment_singing = bool(record.get("possible_singing"))
             self.flagging = self.flagging or record.get("possible_singing") is not None
@@ -111,6 +121,9 @@ class TranscriptPrinter:
 
     def print_ranges(self) -> None:
         print()
+        if not self.segments:
+            print("No speech segments found.")
+            return
         if not self.flagging:
             print("No singing flags in the input (run transcribe with --flag-singing).")
             return
@@ -124,17 +137,20 @@ class TranscriptPrinter:
                             f"({count} segment{'s' if count != 1 else ''})"))
 
 
-def main() -> None:
-    args = sys.argv[1:]
-    if len(args) > 1 or (args and args[0] in ("-h", "--help")) or sys.stdin.isatty():
-        print("usage: ... | vad-transcribe-py transcribe --stdin --flag-singing ... "
-              "| python scripts/test_singing.py [SOURCE]\n"
-              "       (or scripts/test_singing.sh SOURCE)", file=sys.stderr)
-        sys.exit(2)
+def stem_of_partial(partial: str) -> str:
+    """``/dir/<stem>.singing[-N].jsonl.partial`` -> ``<stem>``."""
+    m = re.fullmatch(r"(.*)\.singing(?:-\d+)?\.jsonl" + re.escape(PARTIAL_SUFFIX), os.path.basename(partial))
+    if not m:
+        raise SystemExit(f"error: not a .singing.jsonl.partial file: {partial}")
+    return m.group(1)
+
+
+def format_stdin(source: str | None, defer_finalize: str | None) -> int:
+    """Save and print the JSONL on stdin; return the exit status."""
     # Ctrl-C stops the upstream processes; keep reading so nothing they sent is lost.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
 
-    stem = output_stem(args[0] if args else None)
+    stem = output_stem(source)
     printer = TranscriptPrinter(sys.stdout.isatty() and "NO_COLOR" not in os.environ)
     with open_partial_jsonl(stem) as jsonl_file:
         partial = jsonl_file.name
@@ -154,8 +170,35 @@ def main() -> None:
     printer.print_ranges()
     if not printer.ended:
         print(f"\nStream stopped before its end; partial JSONL kept at {partial}")
-        sys.exit(1)
+        return 1
+    if defer_finalize is not None:
+        with open(defer_finalize, "w", encoding="utf-8") as f:
+            f.write(partial)
+        return 0
     print(f"\nJSONL saved to {finalize_jsonl(partial, stem)}")
+    return 0
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Format transcribe --stdin --flag-singing JSONL from stdin, highlighting singing.",
+        epilog="Usually run through scripts/test_singing.sh SOURCE.",
+    )
+    parser.add_argument("source", nargs="?", help="audio file or URL, only used to name the JSONL")
+    parser.add_argument("--defer-finalize", metavar="FILE",
+                        help="on a complete stream, write the .partial path to FILE instead of renaming it")
+    parser.add_argument("--finalize", metavar="PARTIAL",
+                        help="rename a finished .partial file to its final name, then exit (reads no stdin)")
+    args = parser.parse_args()
+
+    if args.finalize is not None:
+        if args.source is not None or args.defer_finalize is not None:
+            parser.error("--finalize takes no other arguments")
+        print(f"\nJSONL saved to {finalize_jsonl(args.finalize, stem_of_partial(args.finalize))}")
+        return
+    if sys.stdin.isatty():
+        parser.error("pipe transcribe --stdin JSONL into this, or use scripts/test_singing.sh SOURCE")
+    sys.exit(format_stdin(args.source, args.defer_finalize))
 
 
 if __name__ == "__main__":
