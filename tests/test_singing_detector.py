@@ -160,3 +160,25 @@ class TestFlagSingingArg:
         kwargs, stub_cls = self._run_main(monkeypatch, ["--flag-singing", "--singing-threshold", "0.7"])
         assert isinstance(kwargs["singing_detector"], stub_cls)
         assert kwargs["singing_threshold"] == 0.7
+
+
+class TestSingingRanges:
+    def test_merges_consecutive_flagged_segments(self):
+        from vad_transcribe_py.cli import singing_ranges
+
+        flags = [
+            (0.0, 5.0, False),
+            (27.8, 32.8, True),
+            (33.0, 66.0, False),
+            (500.0, 505.0, True),
+            (506.0, 511.0, True),
+            (551.0, 557.0, True),
+            (687.0, 719.0, False),
+        ]
+        assert singing_ranges(flags) == [(27.8, 32.8, 1), (500.0, 557.0, 3)]
+
+    def test_none_flagged(self):
+        from vad_transcribe_py.cli import singing_ranges
+
+        assert singing_ranges([(0.0, 5.0, False)]) == []
+        assert singing_ranges([]) == []

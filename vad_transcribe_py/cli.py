@@ -352,8 +352,12 @@ def transcribe_vad_segment(
     clip_repetitions: bool = False,
     singing_detector: "SingingDetector | None" = None,
     singing_threshold: float = DEFAULT_SINGING_THRESHOLD,
-) -> None:
-    """Transcribe one VAD segment and write its boundary and transcript records."""
+) -> bool | None:
+    """Transcribe one VAD segment and write its boundary and transcript records.
+
+    Returns whether the segment was flagged as possible singing, or None when
+    no singing detector is given.
+    """
     assert segment.duration_seconds is not None
     start_fmt = format_timestamp(segment.start)
     logger.info("[VAD] Segment %d: %s (%.2fs), duration=%.2fs", index, start_fmt, segment.start, segment.duration_seconds)
@@ -375,6 +379,39 @@ def transcribe_vad_segment(
         )
 
     write_jsonl_boundary("segment_end", segment.start + segment.duration_seconds, output_file)
+    return singing.is_singing(singing_threshold) if singing is not None else None
+
+
+def singing_ranges(flags: list[tuple[float, float, bool]]) -> list[tuple[float, float, int]]:
+    """Merge runs of consecutive flagged VAD segments into (start, end, count) ranges.
+
+    ``flags`` holds (start, end, flagged) per VAD segment, in order. An unflagged
+    segment ends a range.
+    """
+    ranges: list[tuple[float, float, int]] = []
+    in_range = False
+    for start, end, flagged in flags:
+        if not flagged:
+            in_range = False
+        elif in_range:
+            range_start, _, count = ranges[-1]
+            ranges[-1] = (range_start, end, count + 1)
+        else:
+            ranges.append((start, end, 1))
+            in_range = True
+    return ranges
+
+
+def log_singing_summary(flags: list[tuple[float, float, bool]], threshold: float) -> None:
+    """Log the merged time ranges flagged as possible singing."""
+    ranges = singing_ranges(flags)
+    if not ranges:
+        logger.info("[SINGING] No possible singing found (threshold %.2f)", threshold)
+        return
+    logger.info("[SINGING] Possible singing (threshold %.2f):", threshold)
+    for start, end, count in ranges:
+        logger.info("[SINGING]   %s -> %s (%d segment%s)",
+                    format_timestamp(start), format_timestamp(end), count, "" if count == 1 else "s")
 
 
 def stream_transcribe_with_vad(
@@ -414,14 +451,19 @@ def stream_transcribe_with_vad(
     write_jsonl_marker("stream_start", output_file)
     segment_count = 0
 
+    singing_flags: list[tuple[float, float, bool]] = []
+
     def on_segment_complete(segment: AudioSegment) -> None:
         nonlocal segment_count
-        transcribe_vad_segment(
+        flagged = transcribe_vad_segment(
             segment, segment_count, transcriber, output_file,
             clip_repetitions=clip_repetitions,
             singing_detector=singing_detector,
             singing_threshold=singing_threshold,
         )
+        if flagged is not None:
+            assert segment.duration_seconds is not None
+            singing_flags.append((segment.start, segment.start + segment.duration_seconds, flagged))
         segment_count += 1
 
     speech_detector = SpeechDetector(
@@ -457,6 +499,8 @@ def stream_transcribe_with_vad(
     speech_detector.flush()
     write_jsonl_marker("stream_end", output_file)
     logger.info("Found %d speech segments", segment_count)
+    if singing_detector is not None:
+        log_singing_summary(singing_flags, singing_threshold)
     return segment_count
 
 
@@ -495,14 +539,19 @@ def stream_transcribe_stdin_with_vad(
     output_file = sys.stdout
     write_jsonl_marker("stream_start", output_file)
 
+    singing_flags: list[tuple[float, float, bool]] = []
+
     def on_segment_complete(segment: AudioSegment) -> None:
         nonlocal segment_count
-        transcribe_vad_segment(
+        flagged = transcribe_vad_segment(
             segment, segment_count, transcriber, output_file,
             clip_repetitions=clip_repetitions,
             singing_detector=singing_detector,
             singing_threshold=singing_threshold,
         )
+        if flagged is not None:
+            assert segment.duration_seconds is not None
+            singing_flags.append((segment.start, segment.start + segment.duration_seconds, flagged))
         segment_count += 1
 
     speech_detector = SpeechDetector(
@@ -538,6 +587,8 @@ def stream_transcribe_stdin_with_vad(
     speech_detector.flush()
     write_jsonl_marker("stream_end", output_file)
     logger.info("Found %d speech segments", segment_count)
+    if singing_detector is not None:
+        log_singing_summary(singing_flags, singing_threshold)
     return segment_count
 
 

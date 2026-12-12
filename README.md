@@ -251,20 +251,13 @@ Silero VAD treats sung vocals over a backing track as speech, so songs inside po
 
 Per ~10 s window, the score is `max(top singing-class score, Music × (1 − Speech))`, averaged over the segment's windows. AST seldom gives soft songs a high `Singing` score, but it rates them `Music` ≈ 1 and `Speech` ≈ 0. Speech over a music bed (intros, radio drama) scores high on both `Music` and `Speech`, so it stays low. Unaccompanied singing (a cappella) is not targeted and may score low. Code: `vad_transcribe_py/singing_detector.py`.
 
-To check the detector against an existing transcript, `scripts/highlight_singing.py` prints the transcript with likely singing highlighted, along with a summary of the merged singing ranges:
+While transcribing, each flagged segment gets a `[SINGING] Segment N: possible singing (p=…, music=…, speech=…)` line on stderr. When the stream ends, the merged ranges of consecutive flagged segments are listed:
 
-```bash
-# Score an existing JSONL against its source audio (works on transcripts made without --flag-singing)
-uv run python scripts/highlight_singing.py transcript.jsonl --audio episode.mp3
-
-# Also show music/speech scores and the top AudioSet labels per segment
-uv run python scripts/highlight_singing.py transcript.jsonl --audio episode.mp3 --labels
-
-# Highlight from the singing_prob already stored by `transcribe --flag-singing`
-uv run python scripts/highlight_singing.py transcript.jsonl
+```text
+[SINGING] Possible singing (threshold 0.50):
+[SINGING]   00:00:27.808 -> 00:00:32.832 (1 segment)
+[SINGING]   00:08:20.384 -> 00:11:24.512 (18 segments)
 ```
-
-Each line shows `mean/max` singing probability, then the timestamps and text. `♪` lines are at or above `--threshold`; yellow lines are above half of it.
 
 ---
 
