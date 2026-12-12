@@ -671,3 +671,65 @@ class TestJsonlOutput:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+class TestStdinCtrlC:
+    """The first Ctrl-C on transcribe --stdin still transcribes the buffered speech."""
+
+    @staticmethod
+    def _run(monkeypatch, *, ctrl_c_while_transcribing: bool):
+        import io
+        import signal
+        import time
+
+        from vad_transcribe_py import cli
+
+        window = cli.get_window_size_samples()
+        events: list[str] = []
+
+        class FakeDetector:
+            """Collects windows into one open segment; flush emits it."""
+
+            def __init__(self, *, on_segment_complete, **_kwargs):
+                self.on_segment_complete = on_segment_complete
+                self.windows = 0
+
+            def process_window(self, _window, _ts):
+                self.windows += 1
+
+            def flush(self):
+                events.append(f"flush {self.windows}")
+                self.on_segment_complete(cli.AudioSegment(start=0.0, audio=np.zeros(1, np.float32),
+                                                          duration_seconds=self.windows))
+
+        def fake_stdin():
+            yield np.zeros(window * 3, dtype=np.float32)
+            os.kill(os.getpid(), signal.SIGINT)  # Ctrl-C while blocked on stdin
+            time.sleep(5)
+            raise AssertionError("the first Ctrl-C should stop reading")
+
+        def fake_transcribe(segment, *_args, **_kwargs):
+            if ctrl_c_while_transcribing:
+                os.kill(os.getpid(), signal.SIGINT)  # e.g. uv re-sending the terminal's SIGINT
+                time.sleep(0.1)
+            events.append(f"transcribed {segment.duration_seconds}")
+            return None
+
+        out = io.StringIO()
+        monkeypatch.setattr(cli, "SpeechDetector", FakeDetector)
+        monkeypatch.setattr(cli, "stream_stdin_wav", fake_stdin)
+        monkeypatch.setattr(cli, "transcribe_vad_segment", fake_transcribe)
+        monkeypatch.setattr(cli.sys, "stdout", out)
+        with pytest.raises(KeyboardInterrupt):
+            cli.stream_transcribe_stdin_with_vad(object())  # type: ignore[arg-type]
+        assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+        return events, [json.loads(line)["type"] for line in out.getvalue().splitlines()]
+
+    def test_flushes_buffered_segment_without_stream_end(self, monkeypatch):
+        events, records = self._run(monkeypatch, ctrl_c_while_transcribing=False)
+        assert events == ["flush 3", "transcribed 3"]
+        assert records == ["stream_start"]  # no stream_end: the stream did not end
+
+    def test_repeat_sigint_does_not_abort_the_final_segment(self, monkeypatch):
+        events, _ = self._run(monkeypatch, ctrl_c_while_transcribing=True)
+        assert events == ["flush 3", "transcribed 3"]
