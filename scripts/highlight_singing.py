@@ -54,14 +54,16 @@ class Segment:
         return self.score.singing_prob if self.score is not None else self.stored_prob
 
 
-def load_segments(path: str) -> list[Segment]:
+def load_segments(path: str) -> tuple[list[Segment], bool]:
     """Group transcript records into VAD segments.
 
     Uses segment_start/segment_end boundaries when present; a transcript record
-    outside any boundary pair becomes its own segment.
+    outside any boundary pair becomes its own segment. Returns the segments and
+    whether the file ends with a ``stream_end`` marker (a finished transcript).
     """
     segments: list[Segment] = []
     current: Segment | None = None
+    complete = False
     with open(path, encoding="utf-8") as f:
         for lineno, line in enumerate(f, 1):
             line = line.strip()
@@ -72,7 +74,9 @@ def load_segments(path: str) -> list[Segment]:
             except json.JSONDecodeError as e:
                 raise SystemExit(f"{path}:{lineno}: invalid JSON: {e}")
             kind = record.get("type")
-            if kind == "segment_start":
+            if kind == "stream_end":
+                complete = True
+            elif kind == "segment_start":
                 current = Segment(start=record["timestamp_ms"] / 1000, end=record["timestamp_ms"] / 1000)
                 segments.append(current)
             elif kind == "segment_end":
@@ -89,7 +93,10 @@ def load_segments(path: str) -> list[Segment]:
                     target.texts.append(record["text"])
                 if record.get("singing_prob") is not None:
                     target.stored_prob = record["singing_prob"]
-    return segments
+    # A segment_start with no transcript or segment_end after it: the run stopped mid-segment.
+    if current is not None and not current.texts and current.end <= current.start:
+        segments.remove(current)
+    return segments, complete
 
 
 def decode_audio(path: str) -> npt.NDArray[np.float32]:
@@ -139,9 +146,12 @@ def main() -> None:
     def paint(text: str, code: str) -> str:
         return f"{code}{text}{RESET}" if color else text
 
-    segments = load_segments(args.jsonl)
+    segments, complete = load_segments(args.jsonl)
     if not segments:
         raise SystemExit(f"No segments found in {args.jsonl}")
+    if not complete:
+        print(paint(f"Warning: {args.jsonl} has no stream_end marker; the transcript is incomplete "
+                    f"(last segment ends at {format_timestamp(segments[-1].end)}).", YELLOW), file=sys.stderr)
 
     if args.audio:
         audio = decode_audio(args.audio)
