@@ -230,12 +230,12 @@ Transcription outputs streaming JSONL (one JSON object per line). Each entry has
 
 ```jsonl
 {"type": "stream_start"}
-{"type": "segment_start", "timestamp": 0.5, "timestamp_formatted": "00:00:00.500"}
+{"type": "segment_start", "timestamp_ms": 500, "timestamp_formatted": "00:00:00.500", "singing_prob": null, "possible_singing": null}
 {"type": "transcript", "id": "019b...", "start_ms": 500, "start_formatted": "00:00:00.500", "text": "Hello world", "end_ms": 2300, "end_formatted": "00:00:02.300", "prompt_retry": false, "repetition_patterns_clipped": [], "singing_prob": null, "possible_singing": null}
-{"type": "segment_end", "timestamp": 2.3, "timestamp_formatted": "00:00:02.300"}
-{"type": "segment_start", "timestamp": 3.1, "timestamp_formatted": "00:00:03.100"}
+{"type": "segment_end", "timestamp_ms": 2300, "timestamp_formatted": "00:00:02.300"}
+{"type": "segment_start", "timestamp_ms": 3100, "timestamp_formatted": "00:00:03.100", "singing_prob": null, "possible_singing": null}
 {"type": "transcript", "id": "019b...", "start_ms": 3100, "start_formatted": "00:00:03.100", "text": "This is a test", "end_ms": 5800, "end_formatted": "00:00:05.800", "prompt_retry": false, "repetition_patterns_clipped": [], "singing_prob": null, "possible_singing": null}
-{"type": "segment_end", "timestamp": 5.8, "timestamp_formatted": "00:00:05.800"}
+{"type": "segment_end", "timestamp_ms": 5800, "timestamp_formatted": "00:00:05.800"}
 {"type": "stream_end"}
 ```
 
