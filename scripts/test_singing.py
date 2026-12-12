@@ -8,14 +8,14 @@ Uses fixed settings: qwen-asr-mlx, Cantonese (yue), traditional Chinese, and
 the default singing threshold. Prints only transcript lines as they finish,
 singing ones marked with a note symbol (bold magenta on a terminal), then the
 merged singing ranges. Model-loading and VAD logs are hidden. The JSONL
-transcript is saved to a new temp file, whose path is printed at the start and
-the end.
+transcript is saved in the current directory as ``<audio name>.singing.jsonl``
+(``.singing-2.jsonl`` and so on if that exists, so nothing is overwritten);
+its path is printed at the start and the end.
 """
 
 import json
 import os
 import sys
-import tempfile
 import warnings
 
 # Hide progress bars and library chatter before the libraries are imported.
@@ -40,6 +40,18 @@ from vad_transcribe_py.singing_detector import DEFAULT_SINGING_THRESHOLD, Singin
 BACKEND = "qwen-asr-mlx"
 LANGUAGE = "yue"
 CHINESE_CONVERSION = "traditional"
+
+
+def open_new_jsonl(audio: str):
+    """Create ``<audio name>.singing[-N].jsonl`` in the current directory, never overwriting."""
+    stem = os.path.splitext(os.path.basename(audio))[0]
+    n = 1
+    while True:
+        name = f"{stem}.singing.jsonl" if n == 1 else f"{stem}.singing-{n}.jsonl"
+        try:
+            return open(os.path.abspath(name), "x", encoding="utf-8")
+        except FileExistsError:
+            n += 1
 
 
 class TranscriptPrinter:
@@ -101,9 +113,7 @@ def main() -> None:
     detector = SingingDetector()
     transcriber = create_transcriber(LANGUAGE, None, BACKEND, CHINESE_CONVERSION)
 
-    with tempfile.NamedTemporaryFile(
-        "w", encoding="utf-8", prefix="singing-test.", suffix=".jsonl", delete=False,
-    ) as jsonl_file:
+    with open_new_jsonl(audio) as jsonl_file:
         print(f"Saving JSONL to {jsonl_file.name}", file=sys.stderr)
         print(f"Transcribing {os.path.basename(audio)} (singing lines marked with ♪)\n", file=sys.stderr, flush=True)
         printer = TranscriptPrinter(color, jsonl_file)
