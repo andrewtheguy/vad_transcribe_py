@@ -36,6 +36,11 @@ from vad_transcribe_py.file_lock import acquire_lock, LockError
 
 logger = logging.getLogger(__name__)
 
+TRANSCRIBE_BACKENDS = (
+    'whisper', 'moonshine', 'qwen-asr-rs', 'qwen-asr-mlx',
+    'glm-asr', 'glm-asr-mlx', 'nemotron-asr', 'nvidia-whisper',
+)
+
 
 def speech_threshold_arg(value: str) -> float:
     """argparse type for a VAD speech threshold in [0.0, 1.0]."""
@@ -692,8 +697,7 @@ def main():
                                         'Local directory paths are accepted by whisper, qwen-asr-rs, glm-asr, and nemotron-asr. '
                                         'GGUF files are accepted only by qwen-asr-rs.')
     parser_transcribe.add_argument('--backend', type=str,
-                                   choices=['whisper', 'moonshine', 'qwen-asr-rs', 'qwen-asr-mlx',
-                                            'glm-asr', 'glm-asr-mlx', 'nemotron-asr', 'nvidia-whisper'],
+                                   choices=TRANSCRIBE_BACKENDS,
                                    default='whisper',
                                    help='Transcription backend (default: whisper). '
                                         'nvidia-whisper hits the hosted whisper-large-v3 endpoint at '
@@ -760,6 +764,11 @@ def main():
                 lock.acquire()
 
             if args.action == 'transcribe':
+                if args.model in TRANSCRIBE_BACKENDS:
+                    parser.error(
+                        f"--model {args.model} is a backend name, not a model; "
+                        f"use --backend {args.model} instead"
+                    )
                 if args.device is not None and args.backend == 'moonshine':
                     parser.error('--device is not supported by the moonshine backend')
 

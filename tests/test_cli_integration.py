@@ -520,6 +520,45 @@ class TestTranscribeSpeechThreshold:
         assert exc.value.code == 2
 
 
+class TestTranscribeModelArg:
+    """--model rejects backend names, which belong in --backend."""
+
+    def test_rejects_backend_name_as_model(self, monkeypatch, capsys):
+        from vad_transcribe_py import cli
+
+        def fail_create(*_args, **_kwargs):
+            raise AssertionError("create_transcriber should not be called")
+
+        monkeypatch.setattr(cli, "create_transcriber", fail_create)
+        monkeypatch.setattr(
+            "sys.argv",
+            ["vad-transcribe-py", "transcribe", "--stdin", "--model", "qwen-asr-mlx"],
+        )
+        with pytest.raises(SystemExit) as exc:
+            cli.main()
+        assert exc.value.code == 2
+        assert "use --backend qwen-asr-mlx" in capsys.readouterr().err
+
+    def test_accepts_real_model_name(self, monkeypatch):
+        from vad_transcribe_py import cli
+
+        captured: dict = {}
+
+        def fake_create(*args, **_kwargs):
+            captured["model"] = args[1]
+            return TestTranscribeSpeechThreshold._StubTranscriber()
+
+        monkeypatch.setattr(cli, "create_transcriber", fake_create)
+        monkeypatch.setattr(cli, "stream_transcribe_stdin_with_vad", lambda *a, **k: 0)
+        monkeypatch.setattr(
+            "sys.argv",
+            ["vad-transcribe-py", "transcribe", "--stdin", "--backend", "qwen-asr-mlx",
+             "--model", "mlx-community/Qwen3-ASR-0.6B-8bit"],
+        )
+        cli.main()
+        assert captured["model"] == "mlx-community/Qwen3-ASR-0.6B-8bit"
+
+
 class TestJsonlOutput:
     """Unit-level tests for the JSONL writer."""
 
