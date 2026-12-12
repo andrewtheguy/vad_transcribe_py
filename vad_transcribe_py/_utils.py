@@ -50,11 +50,17 @@ def is_near_duplicate(current: str, prior: str) -> bool:
 
     Used to avoid feeding back near-identical lines as conditioning context,
     which tends to push the model into a repeat-the-prompt loop.
+
+    Both lines are converted to Simplified Chinese before comparing, for the
+    comparison only. ASR models can switch script between segments, so a
+    repeat of the prior line may come back in Traditional characters
+    (心的練習曲 after 心的练习曲) and would otherwise look different. The
+    conversion leaves non-Chinese text unchanged.
     """
     if not current or not prior:
         return False
-    a = current.strip().lower()
-    b = prior.strip().lower()
+    a = zhconv(current.strip().lower(), "zh-hans")
+    b = zhconv(prior.strip().lower(), "zh-hans")
     if not a or not b:
         return False
     if a == b:

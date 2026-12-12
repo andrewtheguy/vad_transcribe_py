@@ -9,7 +9,9 @@ There are two complementary mechanisms, applied in order:
 1. **Forward filter** — before a transcription is used as the conditioning prompt for the *next* segment, `conditioning_context()` (`vad_transcribe_py/_utils.py`) drops it if it is empty, internally repetitive, or a near-duplicate of the prior line. This prevents the model from being primed to repeat itself on the next call.
 2. **Per-call retry** — after the model returns, the backend checks whether the output near-duplicates the prior segment. If so, it re-runs the inference without the conditioning prompt and keeps the second result. This recovers segments that have already been corrupted by prompt echo.
 
-Both layers use the same near-duplicate test: `is_near_duplicate()` in `vad_transcribe_py/_utils.py` — case- and whitespace-insensitive `SequenceMatcher` ratio ≥ 0.9.
+Both layers use the same near-duplicate test: `is_near_duplicate()` in `vad_transcribe_py/_utils.py` — case- and whitespace-insensitive `SequenceMatcher` ratio ≥ 0.9, computed after converting both lines to Simplified Chinese.
+
+The script conversion is for the comparison only. Models can switch between Simplified and Traditional characters from one segment to the next, and a prompt echo often comes back in the other script (`心的練習曲。` after `心的练习曲。`, ratio 0.67 compared as-is). Converting both sides first makes such echoes compare as identical. The transcript text is not affected; `--chinese-conversion` still decides its script, and non-Chinese text passes through the conversion unchanged.
 
 ## Per-call retry behavior
 
