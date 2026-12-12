@@ -1,68 +1,71 @@
-"""Transcribe an audio file and highlight the transcript lines flagged as singing.
+"""Format ``vad-transcribe-py transcribe`` JSONL from stdin, highlighting singing.
 
-Usage (normally through scripts/test_singing.sh):
+Usage (normally through scripts/test_singing.sh, which builds the whole pipeline):
 
-    uv run python scripts/test_singing.py AUDIO_FILE
+    ffmpeg -loglevel error -i SOURCE -ac 1 -ar 16000 -f wav - \\
+      | uv run vad-transcribe-py transcribe --stdin --flag-singing ... \\
+      | uv run python scripts/test_singing.py [SOURCE]
 
-Uses fixed settings: qwen-asr-mlx, Cantonese (yue), traditional Chinese, and
-the default singing threshold. Prints only transcript lines as they finish,
-singing ones marked with a note symbol (bold magenta on a terminal), then the
-merged singing ranges. Model-loading and VAD logs are hidden. The JSONL
-transcript is written as it goes to ``<audio name>.singing.jsonl.partial`` in
-the current directory, then moved to ``<audio name>.singing.jsonl``
-(``.singing-2.jsonl`` and so on if that exists, so nothing is overwritten)
-once transcription finishes. If the run is interrupted or fails, the
-``.partial`` file stays in the current directory with everything written so far.
+Prints each transcript line as it arrives, singing ones marked with a note
+symbol (bold magenta on a terminal), then the merged singing ranges. SOURCE
+only names the saved JSONL: ``<file name>.singing.jsonl`` for a file, or
+``<host>-<start time>.singing.jsonl`` for a URL (``stdin-<start time>`` when
+omitted).
+
+The JSONL is written as it arrives to ``<name>.singing.jsonl.partial`` in the
+current directory. Only when the stream ends with its ``stream_end`` record is
+it moved to ``<name>.singing.jsonl`` (``.singing-2.jsonl`` and so on if that
+exists, so nothing is overwritten); otherwise (Ctrl-C, a dropped live stream,
+a crash upstream) the ``.partial`` file stays with everything received.
+Ctrl-C is ignored here so the lines already sent are still read and saved.
+
+``stream_end`` alone cannot prove success: transcribe also writes it when ffmpeg
+fails partway, since it only sees EOF. So test_singing.sh passes
+``--defer-finalize FILE``, which writes the ``.partial`` path to FILE instead of
+renaming it, and runs ``--finalize PARTIAL`` only after every pipeline stage
+exited successfully.
 """
 
+import argparse
 import itertools
 import json
 import os
+import re
+import signal
 import sys
-import warnings
+import time
+from urllib.parse import urlparse
 
-# Hide progress bars and library chatter before the libraries are imported.
-os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
-os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
-os.environ.setdefault("TORCH_CPP_LOG_LEVEL", "ERROR")
-warnings.filterwarnings("ignore")
-
-import logging  # noqa: E402
-
-logging.disable(logging.WARNING)
-
-from vad_transcribe_py.audio_transcriber import create_transcriber  # noqa: E402
-from vad_transcribe_py.cli import (  # noqa: E402
-    format_timestamp,
-    singing_ranges,
-    stream_transcribe_with_vad,
-    validate_audio_source,
-)
-from vad_transcribe_py.singing_detector import DEFAULT_SINGING_THRESHOLD, SingingDetector  # noqa: E402
-
-BACKEND = "qwen-asr-mlx"
-LANGUAGE = "yue"
-CHINESE_CONVERSION = "traditional"
-
+from vad_transcribe_py.cli import format_timestamp, singing_ranges
 
 PARTIAL_SUFFIX = ".partial"
 
 
-def jsonl_names(audio: str):
-    """Yield ``<audio name>.singing[-N].jsonl`` paths in the current directory."""
-    stem = os.path.splitext(os.path.basename(audio))[0]
+def output_stem(source: str | None) -> str:
+    """Name the JSONL after a file, or after a URL's host (or stdin) and the start time."""
+    started = time.strftime("%Y%m%d-%H%M%S")
+    if source is None:
+        return f"stdin-{started}"
+    if "://" in source:
+        host = (urlparse(source).hostname or "stream").split(".")[0]
+        return f"{host}-{started}"
+    return os.path.splitext(os.path.basename(source))[0]
+
+
+def jsonl_names(stem: str):
+    """Yield ``<stem>.singing[-N].jsonl`` paths in the current directory."""
     n = 1
     while True:
         yield os.path.abspath(f"{stem}.singing.jsonl" if n == 1 else f"{stem}.singing-{n}.jsonl")
         n += 1
 
 
-def open_partial_jsonl(audio: str):
-    """Create ``<audio name>.singing[-N].jsonl.partial`` in the current directory.
+def open_partial_jsonl(stem: str):
+    """Create ``<stem>.singing[-N].jsonl.partial`` in the current directory.
 
     Skips any N whose final or partial file already exists, so nothing is overwritten.
     """
-    for name in jsonl_names(audio):
+    for name in jsonl_names(stem):
         if os.path.exists(name):
             continue
         try:
@@ -72,10 +75,10 @@ def open_partial_jsonl(audio: str):
     raise AssertionError("unreachable")
 
 
-def finalize_jsonl(partial: str, audio: str) -> str:
+def finalize_jsonl(partial: str, stem: str) -> str:
     """Move the finished partial file to its final name, never overwriting; return that name."""
     preferred = partial.removesuffix(PARTIAL_SUFFIX)
-    for name in itertools.chain([preferred], jsonl_names(audio)):
+    for name in itertools.chain([preferred], jsonl_names(stem)):
         try:
             os.link(partial, name)  # unlike rename, fails instead of overwriting
         except FileExistsError:
@@ -86,94 +89,116 @@ def finalize_jsonl(partial: str, audio: str) -> str:
 
 
 class TranscriptPrinter:
-    """File-like sink for transcribe's JSONL.
+    """Prints transcript lines and collects per-segment singing flags."""
 
-    Saves every JSONL line to ``jsonl_file`` and prints each transcript line as
-    it arrives.
-    """
-
-    def __init__(self, color: bool, jsonl_file):
-        self.jsonl_file = jsonl_file
+    def __init__(self, color: bool):
         self.on = "\033[1;35m" if color else ""
         self.off = "\033[0m" if color else ""
         self.flags: list[tuple[float, float, bool]] = []
+        self.segments = 0  # VAD segments seen
+        self.flagging = False  # whether any record carried a singing flag
+        self.ended = False  # saw stream_end
         self._segment_start = 0.0
         self._segment_singing = False
 
     def mark(self, text: str) -> str:
         return f"{self.on}♪ {text}{self.off}"
 
-    def write(self, data: str) -> int:
-        self.jsonl_file.write(data)
-        for line in data.splitlines():
-            if line.strip():
-                self._handle(json.loads(line))
-        return len(data)
-
-    def flush(self) -> None:
-        self.jsonl_file.flush()
-        sys.stdout.flush()
-
-    def _handle(self, record: dict) -> None:
-        kind = record["type"]
+    def handle(self, record: dict) -> None:
+        kind = record.get("type")
         if kind == "segment_start":
+            self.segments += 1
             self._segment_start = record["timestamp_ms"] / 1000
-            self._segment_singing = bool(record["possible_singing"])
+            self._segment_singing = bool(record.get("possible_singing"))
+            self.flagging = self.flagging or record.get("possible_singing") is not None
         elif kind == "segment_end":
             self.flags.append((self._segment_start, record["timestamp_ms"] / 1000, self._segment_singing))
         elif kind == "transcript":
-            singing = bool(record["possible_singing"])
             line = f"[{record['start_formatted']} -> {record['end_formatted']}] {record['text']}"
-            print(self.mark(line) if singing else f"  {line}", flush=True)
+            print(self.mark(line) if record.get("possible_singing") else f"  {line}", flush=True)
+        elif kind == "stream_end":
+            self.ended = True
+
+    def print_ranges(self) -> None:
+        print()
+        if not self.segments:
+            print("No speech segments found.")
+            return
+        if not self.flagging:
+            print("No singing flags in the input (run transcribe with --flag-singing).")
+            return
+        ranges = singing_ranges(self.flags)
+        if not ranges:
+            print("No possible singing found.")
+            return
+        print("Possible singing:")
+        for start, end, count in ranges:
+            print(self.mark(f"{format_timestamp(start)} -> {format_timestamp(end)} "
+                            f"({count} segment{'s' if count != 1 else ''})"))
+
+
+def stem_of_partial(partial: str) -> str:
+    """``/dir/<stem>.singing[-N].jsonl.partial`` -> ``<stem>``."""
+    m = re.fullmatch(r"(.*)\.singing(?:-\d+)?\.jsonl" + re.escape(PARTIAL_SUFFIX), os.path.basename(partial))
+    if not m:
+        raise SystemExit(f"error: not a .singing.jsonl.partial file: {partial}")
+    return m.group(1)
+
+
+def format_stdin(source: str | None, defer_finalize: str | None) -> int:
+    """Save and print the JSONL on stdin; return the exit status."""
+    # Ctrl-C stops the upstream processes; keep reading so nothing they sent is lost.
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+
+    stem = output_stem(source)
+    printer = TranscriptPrinter(sys.stdout.isatty() and "NO_COLOR" not in os.environ)
+    with open_partial_jsonl(stem) as jsonl_file:
+        partial = jsonl_file.name
+        print(f"Writing JSONL to {partial} (renamed when the stream ends)", file=sys.stderr, flush=True)
+        for line in sys.stdin:
+            if not line.strip():
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                print(f"(not JSONL, skipped) {line.rstrip()}", file=sys.stderr)
+                continue
+            jsonl_file.write(line if line.endswith("\n") else line + "\n")
+            jsonl_file.flush()
+            printer.handle(record)
+
+    printer.print_ranges()
+    if not printer.ended:
+        print(f"\nStream stopped before its end; partial JSONL kept at {partial}")
+        return 1
+    if defer_finalize is not None:
+        with open(defer_finalize, "w", encoding="utf-8") as f:
+            f.write(partial)
+        return 0
+    print(f"\nJSONL saved to {finalize_jsonl(partial, stem)}")
+    return 0
 
 
 def main() -> None:
-    if len(sys.argv) != 2 or sys.argv[1] in ("-h", "--help"):
-        print("usage: scripts/test_singing.sh AUDIO_FILE", file=sys.stderr)
-        sys.exit(2)
-    audio = sys.argv[1]
-    if not os.path.isfile(audio):
-        print(f"error: audio file not found: {audio}", file=sys.stderr)
-        sys.exit(1)
-    validate_audio_source(audio)
+    parser = argparse.ArgumentParser(
+        description="Format transcribe --stdin --flag-singing JSONL from stdin, highlighting singing.",
+        epilog="Usually run through scripts/test_singing.sh SOURCE.",
+    )
+    parser.add_argument("source", nargs="?", help="audio file or URL, only used to name the JSONL")
+    parser.add_argument("--defer-finalize", metavar="FILE",
+                        help="on a complete stream, write the .partial path to FILE instead of renaming it")
+    parser.add_argument("--finalize", metavar="PARTIAL",
+                        help="rename a finished .partial file to its final name, then exit (reads no stdin)")
+    args = parser.parse_args()
 
-    color = sys.stdout.isatty() and "NO_COLOR" not in os.environ
-
-    print("Loading models...", file=sys.stderr, flush=True)
-    detector = SingingDetector()
-    transcriber = create_transcriber(LANGUAGE, None, BACKEND, CHINESE_CONVERSION)
-
-    jsonl_file = open_partial_jsonl(audio)
-    partial = jsonl_file.name
-    try:
-        with jsonl_file:
-            print(f"Writing JSONL to {partial} (renamed when done)", file=sys.stderr)
-            print(f"Transcribing {os.path.basename(audio)} (singing lines marked with ♪)\n",
-                  file=sys.stderr, flush=True)
-            printer = TranscriptPrinter(color, jsonl_file)
-            stream_transcribe_with_vad(
-                audio, transcriber, printer,  # type: ignore[arg-type]
-                hard_limit_seconds=transcriber.hard_limit_seconds,
-                soft_limit_seconds=transcriber.soft_limit_seconds,
-                min_silence_duration_ms=transcriber.min_silence_duration_ms,
-                singing_detector=detector,
-                singing_threshold=DEFAULT_SINGING_THRESHOLD,
-            )
-    except BaseException:
-        print(f"\nStopped early; partial JSONL kept at {partial}", file=sys.stderr, flush=True)
-        raise
-    final = finalize_jsonl(partial, audio)
-
-    ranges = singing_ranges(printer.flags)
-    print()
-    if not ranges:
-        print(f"No possible singing found (threshold {DEFAULT_SINGING_THRESHOLD}).")
-    else:
-        print(f"Possible singing (threshold {DEFAULT_SINGING_THRESHOLD}):")
-        for start, end, count in ranges:
-            print(printer.mark(f"{format_timestamp(start)} -> {format_timestamp(end)} "
-                               f"({count} segment{'s' if count != 1 else ''})"))
-    print(f"\nJSONL saved to {final}")
+    if args.finalize is not None:
+        if args.source is not None or args.defer_finalize is not None:
+            parser.error("--finalize takes no other arguments")
+        print(f"\nJSONL saved to {finalize_jsonl(args.finalize, stem_of_partial(args.finalize))}")
+        return
+    if sys.stdin.isatty():
+        parser.error("pipe transcribe --stdin JSONL into this, or use scripts/test_singing.sh SOURCE")
+    sys.exit(format_stdin(args.source, args.defer_finalize))
 
 
 if __name__ == "__main__":

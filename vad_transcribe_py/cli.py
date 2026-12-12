@@ -2,8 +2,10 @@ import argparse
 import json
 import logging
 import os
+import signal as os_signal
 import subprocess
 import sys
+import threading
 import uuid
 from typing import IO, TYPE_CHECKING
 
@@ -517,6 +519,10 @@ def stream_transcribe_with_vad(
     return segment_count
 
 
+class _StopReading(Exception):
+    """Raised by the first Ctrl-C while ``transcribe --stdin`` waits for input."""
+
+
 def stream_transcribe_stdin_with_vad(
     transcriber: AudioTranscriber,
     min_speech_seconds: float = DEFAULT_MIN_SPEECH_SECONDS,
@@ -583,25 +589,75 @@ def stream_transcribe_stdin_with_vad(
     current_ts = 0.0
     chunks_read = 0
 
-    for audio in stream_stdin_wav():
-        chunks_read += 1
-        buffer.extend(audio)
+    # The first Ctrl-C ends the input like EOF: reading stops and the speech
+    # already buffered (up to a whole segment, which on continuous audio such as
+    # live radio only closes at the soft or hard limit) is still transcribed;
+    # the run then ends with KeyboardInterrupt and no stream_end. The handler
+    # only raises while blocked reading stdin, never mid-window or
+    # mid-transcription. Later SIGINTs are ignored until the run ends: in a
+    # pipeline such as `ffmpeg ... | uv run vad-transcribe-py ...`, uv re-sends
+    # the terminal's SIGINT to this process, and that copy cannot be told apart
+    # from a second Ctrl-C. What is left is bounded (no more input is read);
+    # Ctrl-\ still aborts it.
+    stop_requested = False
+    reading = False
 
-        while len(buffer) >= window_size:
-            window = np.array(buffer[:window_size], dtype=np.float32)
-            speech_detector.process_window(window, current_ts)
-            buffer = buffer[window_size:]
-            current_ts += window_size / TARGET_SAMPLE_RATE
+    def on_sigint(_signum: int, _frame: object) -> None:
+        nonlocal stop_requested
+        stop_requested = True
+        os_signal.signal(os_signal.SIGINT, os_signal.SIG_IGN)
+        if reading:
+            raise _StopReading
 
-        if chunks_read % 1000 == 0:
-            logger.info("Progress: %d chunks, %.2fs", chunks_read, current_ts)
+    handle_sigint = (
+        threading.current_thread() is threading.main_thread()
+        and os_signal.getsignal(os_signal.SIGINT) is os_signal.default_int_handler
+    )
+    if handle_sigint:
+        os_signal.signal(os_signal.SIGINT, on_sigint)
+    try:
+        chunks = stream_stdin_wav()
+        try:
+            while not stop_requested:
+                reading = True
+                try:
+                    audio = next(chunks, None)
+                except _StopReading:
+                    break
+                finally:
+                    reading = False
+                if audio is None:
+                    break
+                chunks_read += 1
+                buffer.extend(audio)
 
-    logger.info("End of stream: %d chunks, %.2fs", chunks_read, current_ts)
-    speech_detector.flush()
-    write_jsonl_marker("stream_end", output_file)
-    logger.info("Found %d speech segments", segment_count)
-    if singing_detector is not None:
-        log_singing_summary(singing_flags, singing_threshold)
+                while len(buffer) >= window_size:
+                    window = np.array(buffer[:window_size], dtype=np.float32)
+                    speech_detector.process_window(window, current_ts)
+                    buffer = buffer[window_size:]
+                    current_ts += window_size / TARGET_SAMPLE_RATE
+
+                if chunks_read % 1000 == 0:
+                    logger.info("Progress: %d chunks, %.2fs", chunks_read, current_ts)
+        finally:
+            chunks.close()
+
+        if stop_requested:
+            logger.info("Interrupted at %.2fs; transcribing the audio received so far "
+                        "(Ctrl-\\ to abort)", current_ts)
+        else:
+            logger.info("End of stream: %d chunks, %.2fs", chunks_read, current_ts)
+        speech_detector.flush()
+        if not stop_requested:
+            write_jsonl_marker("stream_end", output_file)
+        logger.info("Found %d speech segments", segment_count)
+        if singing_detector is not None:
+            log_singing_summary(singing_flags, singing_threshold)
+    finally:
+        if handle_sigint:
+            os_signal.signal(os_signal.SIGINT, os_signal.default_int_handler)
+    if stop_requested:
+        raise KeyboardInterrupt
     return segment_count
 
 
@@ -909,16 +965,20 @@ def main():
                         sub_timestamps=not args.no_sub_timestamps,
                         device=args.device,
                     )
-                    segment_count = stream_transcribe_stdin_with_vad(
-                        transcriber,
-                        hard_limit_seconds=transcriber.hard_limit_seconds,
-                        soft_limit_seconds=transcriber.soft_limit_seconds,
-                        min_silence_duration_ms=transcriber.min_silence_duration_ms,
-                        speech_threshold=args.speech_threshold,
-                        clip_repetitions=args.clip_repetitions,
-                        singing_detector=singing_detector,
-                        singing_threshold=args.singing_threshold,
-                    )
+                    try:
+                        segment_count = stream_transcribe_stdin_with_vad(
+                            transcriber,
+                            hard_limit_seconds=transcriber.hard_limit_seconds,
+                            soft_limit_seconds=transcriber.soft_limit_seconds,
+                            min_silence_duration_ms=transcriber.min_silence_duration_ms,
+                            speech_threshold=args.speech_threshold,
+                            clip_repetitions=args.clip_repetitions,
+                            singing_detector=singing_detector,
+                            singing_threshold=args.singing_threshold,
+                        )
+                    except KeyboardInterrupt:
+                        logger.info("Stopped by Ctrl-C")
+                        sys.exit(130)
                     logger.info("Transcribed %d segments from stdin", segment_count)
                 else:
                     # File mode
