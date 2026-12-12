@@ -8,11 +8,14 @@ Uses fixed settings: qwen-asr-mlx, Cantonese (yue), traditional Chinese, and
 the default singing threshold. Prints only transcript lines as they finish,
 singing ones marked with a note symbol (bold magenta on a terminal), then the
 merged singing ranges. Model-loading and VAD logs are hidden. The JSONL
-transcript is saved in the current directory as ``<audio name>.singing.jsonl``
-(``.singing-2.jsonl`` and so on if that exists, so nothing is overwritten);
-its path is printed at the start and the end.
+transcript is written as it goes to ``<audio name>.singing.jsonl.partial`` in
+the current directory, then moved to ``<audio name>.singing.jsonl``
+(``.singing-2.jsonl`` and so on if that exists, so nothing is overwritten)
+once transcription finishes. If the run is interrupted or fails, the
+``.partial`` file stays in the current directory with everything written so far.
 """
 
+import itertools
 import json
 import os
 import sys
@@ -42,16 +45,44 @@ LANGUAGE = "yue"
 CHINESE_CONVERSION = "traditional"
 
 
-def open_new_jsonl(audio: str):
-    """Create ``<audio name>.singing[-N].jsonl`` in the current directory, never overwriting."""
+PARTIAL_SUFFIX = ".partial"
+
+
+def jsonl_names(audio: str):
+    """Yield ``<audio name>.singing[-N].jsonl`` paths in the current directory."""
     stem = os.path.splitext(os.path.basename(audio))[0]
     n = 1
     while True:
-        name = f"{stem}.singing.jsonl" if n == 1 else f"{stem}.singing-{n}.jsonl"
+        yield os.path.abspath(f"{stem}.singing.jsonl" if n == 1 else f"{stem}.singing-{n}.jsonl")
+        n += 1
+
+
+def open_partial_jsonl(audio: str):
+    """Create ``<audio name>.singing[-N].jsonl.partial`` in the current directory.
+
+    Skips any N whose final or partial file already exists, so nothing is overwritten.
+    """
+    for name in jsonl_names(audio):
+        if os.path.exists(name):
+            continue
         try:
-            return open(os.path.abspath(name), "x", encoding="utf-8")
+            return open(name + PARTIAL_SUFFIX, "x", encoding="utf-8")
         except FileExistsError:
-            n += 1
+            continue
+    raise AssertionError("unreachable")
+
+
+def finalize_jsonl(partial: str, audio: str) -> str:
+    """Move the finished partial file to its final name, never overwriting; return that name."""
+    preferred = partial.removesuffix(PARTIAL_SUFFIX)
+    for name in itertools.chain([preferred], jsonl_names(audio)):
+        try:
+            os.link(partial, name)  # unlike rename, fails instead of overwriting
+        except FileExistsError:
+            continue
+        os.unlink(partial)
+        return name
+    raise AssertionError("unreachable")
 
 
 class TranscriptPrinter:
@@ -112,18 +143,26 @@ def main() -> None:
     detector = SingingDetector()
     transcriber = create_transcriber(LANGUAGE, None, BACKEND, CHINESE_CONVERSION)
 
-    with open_new_jsonl(audio) as jsonl_file:
-        print(f"Saving JSONL to {jsonl_file.name}", file=sys.stderr)
-        print(f"Transcribing {os.path.basename(audio)} (singing lines marked with ♪)\n", file=sys.stderr, flush=True)
-        printer = TranscriptPrinter(color, jsonl_file)
-        stream_transcribe_with_vad(
-            audio, transcriber, printer,  # type: ignore[arg-type]
-            hard_limit_seconds=transcriber.hard_limit_seconds,
-            soft_limit_seconds=transcriber.soft_limit_seconds,
-            min_silence_duration_ms=transcriber.min_silence_duration_ms,
-            singing_detector=detector,
-            singing_threshold=DEFAULT_SINGING_THRESHOLD,
-        )
+    jsonl_file = open_partial_jsonl(audio)
+    partial = jsonl_file.name
+    try:
+        with jsonl_file:
+            print(f"Writing JSONL to {partial} (renamed when done)", file=sys.stderr)
+            print(f"Transcribing {os.path.basename(audio)} (singing lines marked with ♪)\n",
+                  file=sys.stderr, flush=True)
+            printer = TranscriptPrinter(color, jsonl_file)
+            stream_transcribe_with_vad(
+                audio, transcriber, printer,  # type: ignore[arg-type]
+                hard_limit_seconds=transcriber.hard_limit_seconds,
+                soft_limit_seconds=transcriber.soft_limit_seconds,
+                min_silence_duration_ms=transcriber.min_silence_duration_ms,
+                singing_detector=detector,
+                singing_threshold=DEFAULT_SINGING_THRESHOLD,
+            )
+    except BaseException:
+        print(f"\nStopped early; partial JSONL kept at {partial}", file=sys.stderr, flush=True)
+        raise
+    final = finalize_jsonl(partial, audio)
 
     ranges = singing_ranges(printer.flags)
     print()
@@ -134,7 +173,7 @@ def main() -> None:
         for start, end, count in ranges:
             print(printer.mark(f"{format_timestamp(start)} -> {format_timestamp(end)} "
                                f"({count} segment{'s' if count != 1 else ''})"))
-    print(f"\nJSONL saved to {jsonl_file.name}")
+    print(f"\nJSONL saved to {final}")
 
 
 if __name__ == "__main__":
