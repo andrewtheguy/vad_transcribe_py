@@ -259,11 +259,21 @@ While transcribing, each flagged segment gets a `[SINGING] Segment N: possible s
 [SINGING]   00:08:20.384 -> 00:11:24.512 (18 segments)
 ```
 
-To try it on a file without typing the full command, `scripts/test_singing.sh` runs `transcribe --flag-singing` with `--backend qwen-asr-mlx --language yue --chinese-conversion traditional`. Extra options override those defaults. Flagged segments, their transcript lines, and the summary are marked with `♪` and shown in bold magenta on a terminal. It works from any directory and writes the JSONL to a new temp file, whose path it prints at the end:
+To try it on a file, `scripts/test_singing.sh` takes just the audio file and works from any directory. It transcribes with qwen-asr-mlx, Cantonese (`yue`), and traditional Chinese, and prints only the transcript lines, marking the ones flagged as singing with `♪` (bold magenta on a terminal), followed by the merged singing ranges. Logs are hidden and no JSONL is written.
 
 ```bash
 /path/to/vad_transcribe_py/scripts/test_singing.sh episode.mp3
-/path/to/vad_transcribe_py/scripts/test_singing.sh episode.mp3 --language en --chinese-conversion none
+```
+
+```text
+  [00:07:11.296 -> 00:07:50.080] 咦，聽落係唔淨止身體好咁簡單…
+♪ [00:08:20.384 -> 00:08:25.408] 一朵花，我係。
+…
+♪ [00:11:14.336 -> 00:11:24.512] 在其中，我自在，我放下，我自在。
+  [00:11:27.840 -> 00:11:59.424] 大家認唔認得把聲啊？…
+
+Possible singing (threshold 0.5):
+♪ 00:08:20.384 -> 00:11:24.512 (18 segments)
 ```
 
 ---
