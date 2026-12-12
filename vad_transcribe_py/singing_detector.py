@@ -45,6 +45,9 @@ HOP_SECONDS = 5.0
 # A trailing window shorter than this is dropped when earlier windows exist:
 # a sliver of audio padded to 10 s gives an unreliable score.
 MIN_TAIL_SECONDS = 2.0
+# Windows per classifier forward pass. Bounds memory on long VAD segments
+# (Nemotron allows 30 min segments, about 360 windows).
+BATCH_WINDOWS = 8
 
 SINGING_LABELS = (
     "Singing",
@@ -151,12 +154,15 @@ class SingingDetector:
     def window_probs(self, audio: npt.NDArray[np.float32]) -> npt.NDArray[np.float32]:
         """Return per-window sigmoid scores, shape ``(n_windows, n_classes)``."""
         windows = split_windows(audio)
-        inputs = self.feature_extractor(
-            windows, sampling_rate=SAMPLE_RATE, return_tensors="pt",
-        )
-        input_values = inputs["input_values"].to(self.device)
-        logits = self.model(input_values=input_values).logits
-        return torch.sigmoid(logits.float()).cpu().numpy()
+        batches = []
+        for i in range(0, len(windows), BATCH_WINDOWS):
+            inputs = self.feature_extractor(
+                windows[i:i + BATCH_WINDOWS], sampling_rate=SAMPLE_RATE, return_tensors="pt",
+            )
+            input_values = inputs["input_values"].to(self.device)
+            logits = self.model(input_values=input_values).logits
+            batches.append(torch.sigmoid(logits.float()).cpu().numpy())
+        return np.concatenate(batches, axis=0)
 
     def score(self, audio: npt.NDArray[np.float32]) -> SingingScore:
         """Score 16 kHz mono float32 audio."""

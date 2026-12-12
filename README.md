@@ -240,7 +240,7 @@ Transcription outputs streaming JSONL (one JSON object per line). Each entry has
 ```
 
 - `stream_start` / `stream_end`: Marks the beginning and end of the transcription stream
-- `segment_start`: Marks the beginning of a VAD-detected speech segment
+- `segment_start`: Marks the beginning of a VAD-detected speech segment. Also carries `singing_prob` and `possible_singing` (`null` unless `--flag-singing` is set), so a segment's singing score is recorded even when the backend returns no transcript for it.
 - `transcript`: Contains the transcribed text with start/end timestamps, `prompt_retry`, `repetition_patterns_clipped`, `singing_prob`, and `possible_singing`. The singing fields are `null` unless `--flag-singing` is set; then they hold the score of the VAD segment the line came from.
 - `segment_end`: Marks the end of a VAD-detected speech segment
 - `*_formatted`: Human-readable timestamps in `hh:mm:ss.ms` format

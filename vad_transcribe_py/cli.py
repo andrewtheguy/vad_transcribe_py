@@ -280,6 +280,13 @@ def save_audio_segment(
     return output_path
 
 
+def singing_fields(singing: "SingingScore | None", threshold: float) -> dict[str, float | bool | None]:
+    """JSONL singing fields: null without a score, else the full-precision score and flag."""
+    if singing is None:
+        return {"singing_prob": None, "possible_singing": None}
+    return {"singing_prob": singing.singing_prob, "possible_singing": singing.is_singing(threshold)}
+
+
 def write_jsonl_segment(
     segment: TranscribedSegment,
     output_file: IO[str],
@@ -313,8 +320,7 @@ def write_jsonl_segment(
         "end_formatted": format_timestamp(segment.end),
         "prompt_retry": segment.prompt_retry,
         "repetition_patterns_clipped": repetition_patterns_clipped,
-        "singing_prob": round(singing.singing_prob, 3) if singing is not None else None,
-        "possible_singing": singing.is_singing(singing_threshold) if singing is not None else None,
+        **singing_fields(singing, singing_threshold),
     }, ensure_ascii=False)
     output_file.write(line + "\n")
     output_file.flush()
@@ -327,18 +333,25 @@ def write_jsonl_marker(event: str, output_file: IO[str]) -> None:
     output_file.flush()
 
 
-def write_jsonl_boundary(event: str, timestamp: float, output_file: IO[str]) -> None:
+def write_jsonl_boundary(
+    event: str,
+    timestamp: float,
+    output_file: IO[str],
+    extra: dict[str, float | bool | None] | None = None,
+) -> None:
     """Write a segment boundary event as JSONL.
 
     Args:
         event: "segment_start" or "segment_end"
         timestamp: The timestamp of the boundary in seconds
         output_file: File object to write to
+        extra: Additional fields for the record (singing fields on segment_start)
     """
     line = json.dumps({
         "type": event,
         "timestamp_ms": round(timestamp * 1000),
         "timestamp_formatted": format_timestamp(timestamp),
+        **(extra or {}),
     }, ensure_ascii=False)
     output_file.write(line + "\n")
     output_file.flush()
@@ -369,7 +382,7 @@ def transcribe_vad_segment(
             logger.info("[SINGING] Segment %d: possible singing (p=%.2f, music=%.2f, speech=%.2f)",
                         index, singing.singing_prob, singing.music_prob, singing.speech_prob)
 
-    write_jsonl_boundary("segment_start", segment.start, output_file)
+    write_jsonl_boundary("segment_start", segment.start, output_file, singing_fields(singing, singing_threshold))
 
     transcribed = transcriber.transcribe(segment.audio, segment.start)
     for ts in transcribed:

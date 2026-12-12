@@ -115,8 +115,15 @@ class TestJsonlSingingFields:
         score = SingingScore(singing_prob=0.93456, singing_prob_max=0.95, singing_class_prob=0.1,
                              music_prob=0.94, speech_prob=0.01)
         record = self._write(singing=score)
-        assert record["singing_prob"] == 0.935
+        assert record["singing_prob"] == 0.93456
         assert record["possible_singing"] is True
+
+    def test_prob_not_rounded_against_flag(self):
+        score = SingingScore(singing_prob=0.4999, singing_prob_max=0.4999, singing_class_prob=0.1,
+                             music_prob=0.5, speech_prob=0.0)
+        record = self._write(singing=score)
+        assert record["singing_prob"] == 0.4999
+        assert record["possible_singing"] is False
 
     def test_threshold_applies(self):
         score = SingingScore(singing_prob=0.4, singing_prob_max=0.4, singing_class_prob=0.1,
@@ -182,3 +189,70 @@ class TestSingingRanges:
 
         assert singing_ranges([(0.0, 5.0, False)]) == []
         assert singing_ranges([]) == []
+
+
+class TestWindowBatching:
+    def test_windows_scored_in_bounded_batches(self):
+        import torch
+        from types import SimpleNamespace
+
+        from vad_transcribe_py.singing_detector import BATCH_WINDOWS
+
+        batch_sizes: list[int] = []
+
+        def extractor(windows, sampling_rate, return_tensors):
+            return {"input_values": torch.zeros(len(windows), 4)}
+
+        def model(input_values):
+            batch_sizes.append(input_values.shape[0])
+            return SimpleNamespace(logits=torch.zeros(input_values.shape[0], 3))
+
+        detector = SingingDetector.__new__(SingingDetector)
+        detector.feature_extractor = extractor
+        detector.model = model
+        detector.device = "cpu"
+
+        audio = _seconds(5 * (2 * BATCH_WINDOWS + 3) + 5)  # more than two batches of windows
+        n_windows = len(split_windows(audio))
+        probs = detector.window_probs(audio)
+
+        assert probs.shape == (n_windows, 3)
+        assert max(batch_sizes) <= BATCH_WINDOWS
+        assert sum(batch_sizes) == n_windows
+
+
+class TestSegmentStartSingingFields:
+    class _EmptyTranscriber:
+        def transcribe(self, audio, start_offset=0.0):
+            return []
+
+    class _Detector:
+        def score(self, audio):
+            return SingingScore(singing_prob=0.9, singing_prob_max=0.9, singing_class_prob=0.1,
+                                music_prob=0.9, speech_prob=0.0)
+
+    def test_flag_kept_when_backend_returns_no_text(self):
+        from vad_transcribe_py.cli import transcribe_vad_segment
+        from vad_transcribe_py.vad_processor import AudioSegment
+
+        segment = AudioSegment(start=10.0, audio=_seconds(5), duration_seconds=5.0)
+        buf = io.StringIO()
+        flagged = transcribe_vad_segment(segment, 0, self._EmptyTranscriber(), buf,
+                                         singing_detector=self._Detector())
+        records = [json.loads(line) for line in buf.getvalue().splitlines()]
+
+        assert flagged is True
+        assert [r["type"] for r in records] == ["segment_start", "segment_end"]
+        assert records[0]["singing_prob"] == 0.9
+        assert records[0]["possible_singing"] is True
+        assert "singing_prob" not in records[1]
+
+    def test_null_without_detector(self):
+        from vad_transcribe_py.cli import transcribe_vad_segment
+        from vad_transcribe_py.vad_processor import AudioSegment
+
+        buf = io.StringIO()
+        transcribe_vad_segment(AudioSegment(start=0.0, audio=_seconds(1), duration_seconds=1.0), 0, self._EmptyTranscriber(), buf)
+        start = json.loads(buf.getvalue().splitlines()[0])
+        assert start["singing_prob"] is None
+        assert start["possible_singing"] is None

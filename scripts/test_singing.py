@@ -87,12 +87,11 @@ class TranscriptPrinter:
         kind = record["type"]
         if kind == "segment_start":
             self._segment_start = record["timestamp_ms"] / 1000
-            self._segment_singing = False
+            self._segment_singing = bool(record["possible_singing"])
         elif kind == "segment_end":
             self.flags.append((self._segment_start, record["timestamp_ms"] / 1000, self._segment_singing))
         elif kind == "transcript":
             singing = bool(record["possible_singing"])
-            self._segment_singing = self._segment_singing or singing
             line = f"[{record['start_formatted']} -> {record['end_formatted']}] {record['text']}"
             print(self.mark(line) if singing else f"  {line}", flush=True)
 
