@@ -65,6 +65,12 @@ vad-transcribe-py transcribe --file audio.wav --language en
 vad-transcribe-py split --file audio.wav
 ```
 
+To run from a local checkout without installing, point `uv run --project` at the clone. This works from any directory, so relative paths like `--file audio.wav` resolve against where you run it, not the checkout:
+
+```bash
+uv run --project /path/to/vad_transcribe_py vad-transcribe-py transcribe --file audio.wav --language en
+```
+
 ### Development
 
 ```bash
