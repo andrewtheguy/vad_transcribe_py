@@ -259,7 +259,7 @@ While transcribing, each flagged segment gets a `[SINGING] Segment N: possible s
 [SINGING]   00:08:20.384 -> 00:11:24.512 (18 segments)
 ```
 
-To try it on a file, `scripts/test_singing.sh` takes just the audio file and works from any directory. It transcribes with qwen-asr-mlx, Cantonese (`yue`), and traditional Chinese, and prints only the transcript lines, marking the ones flagged as singing with `♪` (bold magenta on a terminal), followed by the merged singing ranges. Logs are hidden and no JSONL is written.
+To try it on a file, `scripts/test_singing.sh` takes just the audio file and works from any directory. It transcribes with qwen-asr-mlx, Cantonese (`yue`), and traditional Chinese, and prints only the transcript lines, marking the ones flagged as singing with `♪` (bold magenta on a terminal), followed by the merged singing ranges. Logs are hidden. The JSONL transcript is saved to a new `singing-test.*.jsonl` file in the temp folder, and its path is printed at the start and the end.
 
 ```bash
 /path/to/vad_transcribe_py/scripts/test_singing.sh episode.mp3
@@ -274,6 +274,8 @@ To try it on a file, `scripts/test_singing.sh` takes just the audio file and wor
 
 Possible singing (threshold 0.5):
 ♪ 00:08:20.384 -> 00:11:24.512 (18 segments)
+
+JSONL saved to /var/folders/…/T/singing-test.k3j9x2a1.jsonl
 ```
 
 ---

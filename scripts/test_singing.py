@@ -7,12 +7,15 @@ Usage (normally through scripts/test_singing.sh):
 Uses fixed settings: qwen-asr-mlx, Cantonese (yue), traditional Chinese, and
 the default singing threshold. Prints only transcript lines as they finish,
 singing ones marked with a note symbol (bold magenta on a terminal), then the
-merged singing ranges. Model-loading and VAD logs are hidden.
+merged singing ranges. Model-loading and VAD logs are hidden. The JSONL
+transcript is saved to a new temp file, whose path is printed at the start and
+the end.
 """
 
 import json
 import os
 import sys
+import tempfile
 import warnings
 
 # Hide progress bars and library chatter before the libraries are imported.
@@ -40,9 +43,14 @@ CHINESE_CONVERSION = "traditional"
 
 
 class TranscriptPrinter:
-    """File-like sink for transcribe's JSONL: prints each transcript line as it arrives."""
+    """File-like sink for transcribe's JSONL.
 
-    def __init__(self, color: bool):
+    Saves every JSONL line to ``jsonl_file`` and prints each transcript line as
+    it arrives.
+    """
+
+    def __init__(self, color: bool, jsonl_file):
+        self.jsonl_file = jsonl_file
         self.on = "\033[1;35m" if color else ""
         self.off = "\033[0m" if color else ""
         self.flags: list[tuple[float, float, bool]] = []
@@ -53,12 +61,14 @@ class TranscriptPrinter:
         return f"{self.on}♪ {text}{self.off}"
 
     def write(self, data: str) -> int:
+        self.jsonl_file.write(data)
         for line in data.splitlines():
             if line.strip():
                 self._handle(json.loads(line))
         return len(data)
 
     def flush(self) -> None:
+        self.jsonl_file.flush()
         sys.stdout.flush()
 
     def _handle(self, record: dict) -> None:
@@ -86,31 +96,36 @@ def main() -> None:
     validate_audio_source(audio)
 
     color = sys.stdout.isatty() and "NO_COLOR" not in os.environ
-    printer = TranscriptPrinter(color)
 
     print("Loading models...", file=sys.stderr, flush=True)
     detector = SingingDetector()
     transcriber = create_transcriber(LANGUAGE, None, BACKEND, CHINESE_CONVERSION)
-    print(f"Transcribing {os.path.basename(audio)} (singing lines marked with ♪)\n", file=sys.stderr, flush=True)
 
-    stream_transcribe_with_vad(
-        audio, transcriber, printer,  # type: ignore[arg-type]
-        hard_limit_seconds=transcriber.hard_limit_seconds,
-        soft_limit_seconds=transcriber.soft_limit_seconds,
-        min_silence_duration_ms=transcriber.min_silence_duration_ms,
-        singing_detector=detector,
-        singing_threshold=DEFAULT_SINGING_THRESHOLD,
-    )
+    with tempfile.NamedTemporaryFile(
+        "w", encoding="utf-8", prefix="singing-test.", suffix=".jsonl", delete=False,
+    ) as jsonl_file:
+        print(f"Saving JSONL to {jsonl_file.name}", file=sys.stderr)
+        print(f"Transcribing {os.path.basename(audio)} (singing lines marked with ♪)\n", file=sys.stderr, flush=True)
+        printer = TranscriptPrinter(color, jsonl_file)
+        stream_transcribe_with_vad(
+            audio, transcriber, printer,  # type: ignore[arg-type]
+            hard_limit_seconds=transcriber.hard_limit_seconds,
+            soft_limit_seconds=transcriber.soft_limit_seconds,
+            min_silence_duration_ms=transcriber.min_silence_duration_ms,
+            singing_detector=detector,
+            singing_threshold=DEFAULT_SINGING_THRESHOLD,
+        )
 
     ranges = singing_ranges(printer.flags)
     print()
     if not ranges:
         print(f"No possible singing found (threshold {DEFAULT_SINGING_THRESHOLD}).")
-        return
-    print(f"Possible singing (threshold {DEFAULT_SINGING_THRESHOLD}):")
-    for start, end, count in ranges:
-        print(printer.mark(f"{format_timestamp(start)} -> {format_timestamp(end)} "
-                           f"({count} segment{'s' if count != 1 else ''})"))
+    else:
+        print(f"Possible singing (threshold {DEFAULT_SINGING_THRESHOLD}):")
+        for start, end, count in ranges:
+            print(printer.mark(f"{format_timestamp(start)} -> {format_timestamp(end)} "
+                               f"({count} segment{'s' if count != 1 else ''})"))
+    print(f"\nJSONL saved to {jsonl_file.name}")
 
 
 if __name__ == "__main__":
