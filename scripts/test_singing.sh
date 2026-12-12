@@ -39,7 +39,7 @@ trap ':' INT
         | HF_HUB_DISABLE_PROGRESS_BARS=1 uv run --quiet --project "$repo" vad-transcribe-py transcribe \
             --stdin --backend qwen-asr-mlx --language yue --chinese-conversion traditional \
             --flag-singing \
-        | "${formatter[@]}" --defer-finalize "$partial_path" "$source" 2>&3
+        | "${formatter[@]}" --defer-finalize "$partial_path" -- "$source" 2>&3
     status=("${PIPESTATUS[@]}")
 } 3>&2 2>"$log"
 partial="$(cat "$partial_path")"  # empty unless the formatter saw stream_end
