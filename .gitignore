@@ -85,3 +85,5 @@ cython_debug/
 tmp/
 .idea/
 .claude/
+/native-helper/target/
+.DS_Store
