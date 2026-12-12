@@ -259,6 +259,13 @@ While transcribing, each flagged segment gets a `[SINGING] Segment N: possible s
 [SINGING]   00:08:20.384 -> 00:11:24.512 (18 segments)
 ```
 
+To try it on a file without typing the full command, `scripts/test_singing.sh` runs `transcribe --flag-singing` with `--backend qwen-asr-mlx --language yue --chinese-conversion traditional`. Extra options override those defaults. It works from any directory and writes the JSONL to a new temp file, whose path it prints at the end:
+
+```bash
+/path/to/vad_transcribe_py/scripts/test_singing.sh episode.mp3
+/path/to/vad_transcribe_py/scripts/test_singing.sh episode.mp3 --language en --chinese-conversion none
+```
+
 ---
 
 ## Split Command
