@@ -22,11 +22,13 @@ fi
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source=$1
 formatter=(uv run --quiet --project "$repo" python "$repo/scripts/test_singing.py")
-log="$(mktemp -t test_singing)"
+# Explicit templates: GNU mktemp rejects `-t name` without X placeholders.
+tmp="${TMPDIR:-/tmp}"
+log="$(mktemp "$tmp/test_singing.XXXXXX")" || exit 1
 # The formatter writes the .partial path here when the JSONL ends with stream_end,
 # but transcribe writes stream_end on any EOF, even when ffmpeg failed partway,
 # so only this script decides, from every stage's status, whether to finalize.
-partial_path="$(mktemp -t test_singing_partial)"
+partial_path="$(mktemp "$tmp/test_singing_partial.XXXXXX")" || exit 1
 trap 'rm -f "$partial_path"' EXIT
 
 echo "Loading models and transcribing $source (singing lines marked with ♪)" >&2
@@ -60,4 +62,4 @@ rm -f "$log"
 if [[ ${status[2]} -ne 0 ]]; then
     exit "${status[2]}"  # the formatter already said the .partial file was kept
 fi
-exec "${formatter[@]}" --finalize "$partial"
+"${formatter[@]}" --finalize "$partial"  # not exec: the EXIT trap must still run
