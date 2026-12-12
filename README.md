@@ -116,6 +116,8 @@ vad-transcribe-py transcribe (--file PATH | --stdin) [OPTIONS]
 - `--no-condition`: Disable conditioning on previous segment output (whisper, qwen-asr-rs, and qwen-asr-mlx backends; ignored by glm-asr, glm-asr-mlx, and nemotron-asr, which do not support conditioning)
 - `--no-sub-timestamps`: Disable sub-sentence timestamp splitting (whisper and nemotron-asr backends)
 - `--speech-threshold FLOAT`: VAD speech detection threshold 0.0-1.0 (default: 0.5). Lower it (e.g. `0.1`) for quiet or far-field recordings, such as a room mic picking up a distant speaker, where VAD otherwise finds no speech segments.
+- `--flag-singing`: Score each VAD segment for singing and record it in the JSONL (`singing_prob`, `possible_singing`) and on stderr (`[SINGING] Segment N: possible singing ...`). Off by default. See [Singing Detection](#singing-detection).
+- `--singing-threshold FLOAT`: Singing probability 0.0-1.0 at which `--flag-singing` marks a segment (default: 0.5)
 
 VAD soft/hard limits are set automatically per backend (Whisper: 6s soft / 60s hard — drops to 30s hard with `--no-sub-timestamps`, NVIDIA Whisper: 6s / 30s, Moonshine streaming: 6s / 60s, Moonshine non-streaming: 6s / 9s, Qwen3-ASR Rust/MLX: 30s / 60s, GLM-ASR (Transformers/MLX): 30s / 60s, Nemotron ASR: 1500s / 1800s). A segment ends at a 2s silence; short pauses are merged in, so segments grow across sentences. If a segment reaches the hard limit, it is cut WhisperX-style at the longest pause between the soft and hard limit (or at the lowest speech-probability point if there is no pause), and the remaining audio carries over into the next segment. Nemotron ASR does not rely on the VAD cut: it splits long segments itself at sentence boundaries (see below). Its segments end only at a 4s silence (quiet speech can score as silence for a couple of seconds), and its 30-minute hard limit only bounds buffered audio and output latency. Apart from `--speech-threshold`, use the `split` command for manual VAD tuning.
 
@@ -229,19 +231,40 @@ Transcription outputs streaming JSONL (one JSON object per line). Each entry has
 ```jsonl
 {"type": "stream_start"}
 {"type": "segment_start", "timestamp": 0.5, "timestamp_formatted": "00:00:00.500"}
-{"type": "transcript", "id": "019b...", "start_ms": 500, "start_formatted": "00:00:00.500", "text": "Hello world", "end_ms": 2300, "end_formatted": "00:00:02.300", "prompt_retry": false, "repetition_patterns_clipped": []}
+{"type": "transcript", "id": "019b...", "start_ms": 500, "start_formatted": "00:00:00.500", "text": "Hello world", "end_ms": 2300, "end_formatted": "00:00:02.300", "prompt_retry": false, "repetition_patterns_clipped": [], "singing_prob": null, "possible_singing": null}
 {"type": "segment_end", "timestamp": 2.3, "timestamp_formatted": "00:00:02.300"}
 {"type": "segment_start", "timestamp": 3.1, "timestamp_formatted": "00:00:03.100"}
-{"type": "transcript", "id": "019b...", "start_ms": 3100, "start_formatted": "00:00:03.100", "text": "This is a test", "end_ms": 5800, "end_formatted": "00:00:05.800", "prompt_retry": false, "repetition_patterns_clipped": []}
+{"type": "transcript", "id": "019b...", "start_ms": 3100, "start_formatted": "00:00:03.100", "text": "This is a test", "end_ms": 5800, "end_formatted": "00:00:05.800", "prompt_retry": false, "repetition_patterns_clipped": [], "singing_prob": null, "possible_singing": null}
 {"type": "segment_end", "timestamp": 5.8, "timestamp_formatted": "00:00:05.800"}
 {"type": "stream_end"}
 ```
 
 - `stream_start` / `stream_end`: Marks the beginning and end of the transcription stream
 - `segment_start`: Marks the beginning of a VAD-detected speech segment
-- `transcript`: Contains the transcribed text with start/end timestamps, `prompt_retry`, and `repetition_patterns_clipped`
+- `transcript`: Contains the transcribed text with start/end timestamps, `prompt_retry`, `repetition_patterns_clipped`, `singing_prob`, and `possible_singing`. The singing fields are `null` unless `--flag-singing` is set; then they hold the score of the VAD segment the line came from.
 - `segment_end`: Marks the end of a VAD-detected speech segment
 - `*_formatted`: Human-readable timestamps in `hh:mm:ss.ms` format
+
+### Singing Detection
+
+Silero VAD treats sung vocals over a backing track as speech, so songs inside podcasts get transcribed as if they were speech. `--flag-singing` scores every VAD segment with the AudioSet classifier [`MIT/ast-finetuned-audioset-10-10-0.4593`](https://huggingface.co/MIT/ast-finetuned-audioset-10-10-0.4593) before it is transcribed. The model is downloaded from Hugging Face on first use.
+
+Per ~10 s window, the score is `max(top singing-class score, Music × (1 − Speech))`, averaged over the segment's windows. AST seldom gives soft songs a high `Singing` score, but it rates them `Music` ≈ 1 and `Speech` ≈ 0. Speech over a music bed (intros, radio drama) scores high on both `Music` and `Speech`, so it stays low. Unaccompanied singing (a cappella) is not targeted and may score low. Code: `vad_transcribe_py/singing_detector.py`.
+
+To check the detector against an existing transcript, `scripts/highlight_singing.py` prints the transcript with likely singing highlighted, along with a summary of the merged singing ranges:
+
+```bash
+# Score an existing JSONL against its source audio (works on transcripts made without --flag-singing)
+uv run python scripts/highlight_singing.py transcript.jsonl --audio episode.mp3
+
+# Also show music/speech scores and the top AudioSet labels per segment
+uv run python scripts/highlight_singing.py transcript.jsonl --audio episode.mp3 --labels
+
+# Highlight from the singing_prob already stored by `transcribe --flag-singing`
+uv run python scripts/highlight_singing.py transcript.jsonl
+```
+
+Each line shows `mean/max` singing probability, then the timestamps and text. `♪` lines are at or above `--threshold`; yellow lines are above half of it.
 
 ---
 

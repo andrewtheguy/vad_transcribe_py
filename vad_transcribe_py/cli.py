@@ -5,7 +5,7 @@ import os
 import subprocess
 import sys
 import uuid
-from typing import IO
+from typing import IO, TYPE_CHECKING
 
 from dotenv import load_dotenv
 
@@ -33,6 +33,10 @@ from vad_transcribe_py.vad_processor import (
     DEFAULT_LOOK_BACK_SECONDS,
 )
 from vad_transcribe_py.file_lock import acquire_lock, LockError
+from vad_transcribe_py.singing_detector import DEFAULT_SINGING_MODEL, DEFAULT_SINGING_THRESHOLD
+
+if TYPE_CHECKING:
+    from vad_transcribe_py.singing_detector import SingingDetector, SingingScore
 
 logger = logging.getLogger(__name__)
 
@@ -280,6 +284,8 @@ def write_jsonl_segment(
     segment: TranscribedSegment,
     output_file: IO[str],
     clip_repetitions: bool = False,
+    singing: "SingingScore | None" = None,
+    singing_threshold: float = DEFAULT_SINGING_THRESHOLD,
 ) -> None:
     """Write a single transcription segment as JSONL to the output file.
 
@@ -287,6 +293,10 @@ def write_jsonl_segment(
     line is truncated after the first copy of the repeating pattern and replaced
     with an ``(indistinguishable speech)`` placeholder. The meaningful prefix is
     preserved.
+
+    ``singing`` is the singing score of the VAD segment this transcript came
+    from (``--flag-singing``); without it, ``singing_prob`` and
+    ``possible_singing`` are written as null.
     """
     text = segment.text
     repetition_patterns_clipped: list[str] = []
@@ -303,6 +313,8 @@ def write_jsonl_segment(
         "end_formatted": format_timestamp(segment.end),
         "prompt_retry": segment.prompt_retry,
         "repetition_patterns_clipped": repetition_patterns_clipped,
+        "singing_prob": round(singing.singing_prob, 3) if singing is not None else None,
+        "possible_singing": singing.is_singing(singing_threshold) if singing is not None else None,
     }, ensure_ascii=False)
     output_file.write(line + "\n")
     output_file.flush()
@@ -332,6 +344,39 @@ def write_jsonl_boundary(event: str, timestamp: float, output_file: IO[str]) -> 
     output_file.flush()
 
 
+def transcribe_vad_segment(
+    segment: AudioSegment,
+    index: int,
+    transcriber: AudioTranscriber,
+    output_file: IO[str],
+    clip_repetitions: bool = False,
+    singing_detector: "SingingDetector | None" = None,
+    singing_threshold: float = DEFAULT_SINGING_THRESHOLD,
+) -> None:
+    """Transcribe one VAD segment and write its boundary and transcript records."""
+    assert segment.duration_seconds is not None
+    start_fmt = format_timestamp(segment.start)
+    logger.info("[VAD] Segment %d: %s (%.2fs), duration=%.2fs", index, start_fmt, segment.start, segment.duration_seconds)
+
+    singing = None
+    if singing_detector is not None:
+        singing = singing_detector.score(segment.audio)
+        if singing.is_singing(singing_threshold):
+            logger.info("[SINGING] Segment %d: possible singing (p=%.2f, music=%.2f, speech=%.2f)",
+                        index, singing.singing_prob, singing.music_prob, singing.speech_prob)
+
+    write_jsonl_boundary("segment_start", segment.start, output_file)
+
+    transcribed = transcriber.transcribe(segment.audio, segment.start)
+    for ts in transcribed:
+        write_jsonl_segment(
+            ts, output_file, clip_repetitions=clip_repetitions,
+            singing=singing, singing_threshold=singing_threshold,
+        )
+
+    write_jsonl_boundary("segment_end", segment.start + segment.duration_seconds, output_file)
+
+
 def stream_transcribe_with_vad(
     audio_file: str,
     transcriber: AudioTranscriber,
@@ -343,6 +388,8 @@ def stream_transcribe_with_vad(
     look_back_seconds: float = DEFAULT_LOOK_BACK_SECONDS,
     hard_limit_seconds: float | None = None,
     clip_repetitions: bool = False,
+    singing_detector: "SingingDetector | None" = None,
+    singing_threshold: float = DEFAULT_SINGING_THRESHOLD,
 ) -> int:
     """
     Stream audio through VAD and transcribe each segment immediately.
@@ -357,6 +404,9 @@ def stream_transcribe_with_vad(
         min_silence_duration_ms: Minimum silence duration in ms to end segment
         look_back_seconds: Look-back buffer in seconds for segment start
         hard_limit_seconds: Hard limit on segment duration (from transcriber)
+        clip_repetitions: Truncate heavily-repetitive transcript text
+        singing_detector: When set, score each VAD segment for singing
+        singing_threshold: Singing probability at which a segment is flagged
 
     Returns:
         Number of segments transcribed
@@ -366,19 +416,12 @@ def stream_transcribe_with_vad(
 
     def on_segment_complete(segment: AudioSegment) -> None:
         nonlocal segment_count
-        assert segment.duration_seconds is not None
-        start_fmt = format_timestamp(segment.start)
-        logger.info("[VAD] Segment %d: %s (%.2fs), duration=%.2fs", segment_count, start_fmt, segment.start, segment.duration_seconds)
-
-        write_jsonl_boundary("segment_start", segment.start, output_file)
-
-        transcribed = transcriber.transcribe(segment.audio, segment.start)
-        for ts in transcribed:
-            write_jsonl_segment(ts, output_file, clip_repetitions=clip_repetitions)
-
-        segment_end_time = segment.start + segment.duration_seconds
-        write_jsonl_boundary("segment_end", segment_end_time, output_file)
-
+        transcribe_vad_segment(
+            segment, segment_count, transcriber, output_file,
+            clip_repetitions=clip_repetitions,
+            singing_detector=singing_detector,
+            singing_threshold=singing_threshold,
+        )
         segment_count += 1
 
     speech_detector = SpeechDetector(
@@ -426,6 +469,8 @@ def stream_transcribe_stdin_with_vad(
     look_back_seconds: float = DEFAULT_LOOK_BACK_SECONDS,
     hard_limit_seconds: float | None = None,
     clip_repetitions: bool = False,
+    singing_detector: "SingingDetector | None" = None,
+    singing_threshold: float = DEFAULT_SINGING_THRESHOLD,
 ) -> int:
     """
     Stream WAV audio from stdin through VAD and transcribe each segment immediately.
@@ -439,6 +484,9 @@ def stream_transcribe_stdin_with_vad(
         min_silence_duration_ms: Minimum silence duration in ms to end segment
         look_back_seconds: Look-back buffer in seconds for segment start
         hard_limit_seconds: Hard limit on segment duration (from transcriber)
+        clip_repetitions: Truncate heavily-repetitive transcript text
+        singing_detector: When set, score each VAD segment for singing
+        singing_threshold: Singing probability at which a segment is flagged
 
     Returns:
         Number of segments transcribed
@@ -449,19 +497,12 @@ def stream_transcribe_stdin_with_vad(
 
     def on_segment_complete(segment: AudioSegment) -> None:
         nonlocal segment_count
-        assert segment.duration_seconds is not None
-        start_fmt = format_timestamp(segment.start)
-        logger.info("[VAD] Segment %d: %s (%.2fs), duration=%.2fs", segment_count, start_fmt, segment.start, segment.duration_seconds)
-
-        write_jsonl_boundary("segment_start", segment.start, output_file)
-
-        transcribed = transcriber.transcribe(segment.audio, segment.start)
-        for ts in transcribed:
-            write_jsonl_segment(ts, output_file, clip_repetitions=clip_repetitions)
-
-        segment_end_time = segment.start + segment.duration_seconds
-        write_jsonl_boundary("segment_end", segment_end_time, output_file)
-
+        transcribe_vad_segment(
+            segment, segment_count, transcriber, output_file,
+            clip_repetitions=clip_repetitions,
+            singing_detector=singing_detector,
+            singing_threshold=singing_threshold,
+        )
         segment_count += 1
 
     speech_detector = SpeechDetector(
@@ -741,6 +782,14 @@ def main():
                                         'after the first copy of the pattern. '
                                         'Lines under 100 chars are passed through unchanged. '
                                         'Off by default.')
+    parser_transcribe.add_argument('--flag-singing', action='store_true',
+                                   help='Score each VAD segment with the AudioSet AST classifier '
+                                        f'({DEFAULT_SINGING_MODEL}) and mark likely singing '
+                                        'in the JSONL (singing_prob, possible_singing) and on stderr. '
+                                        'Off by default.')
+    parser_transcribe.add_argument('--singing-threshold', type=speech_threshold_arg, default=DEFAULT_SINGING_THRESHOLD,
+                                   help='Singing probability 0.0-1.0 at which --flag-singing marks a segment '
+                                        f'(default: {DEFAULT_SINGING_THRESHOLD})')
 
     # SPLIT subcommand
     parser_split = subparsers.add_parser('split', help='Split audio by VAD into Opus segments')
@@ -781,6 +830,11 @@ def main():
                 if num_threads is not None:
                     logger.info("Using %d thread(s)", num_threads)
 
+                singing_detector = None
+                if args.flag_singing:
+                    from vad_transcribe_py.singing_detector import SingingDetector
+                    singing_detector = SingingDetector(device=args.device)
+
                 # Handle stdin mode separately (no validation, always VAD, always stdout)
                 if getattr(args, 'stdin', False):
                     transcriber = create_transcriber(
@@ -798,6 +852,8 @@ def main():
                         min_silence_duration_ms=transcriber.min_silence_duration_ms,
                         speech_threshold=args.speech_threshold,
                         clip_repetitions=args.clip_repetitions,
+                        singing_detector=singing_detector,
+                        singing_threshold=args.singing_threshold,
                     )
                     logger.info("Transcribed %d segments from stdin", segment_count)
                 else:
@@ -831,6 +887,8 @@ def main():
                             min_silence_duration_ms=transcriber.min_silence_duration_ms,
                             speech_threshold=args.speech_threshold,
                             clip_repetitions=args.clip_repetitions,
+                            singing_detector=singing_detector,
+                            singing_threshold=args.singing_threshold,
                         )
 
                         if args.output:
