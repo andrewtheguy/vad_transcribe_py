@@ -1,6 +1,6 @@
 [project]
 name = "vad-transcribe-py"
-version = "0.0.3"
+version = "0.0.4"
 description = ""
 authors = [{ name = "Andrew Chen", email = "hello@andrewtheguy.com" }]
 requires-python = ">=3.14"
@@ -19,7 +19,7 @@ dependencies = [
     "tqdm>=4.67.3",
     "filelock>=4.3.0",
     "requests>=2.32",
-    "qwencandle==0.0.12",
+    "qwencandle==0.0.14",
     "mlx-audio>=0.4.2; sys_platform == 'darwin'",
 ]
 
@@ -34,8 +34,18 @@ name = "qwencandle"
 url = "https://andrewtheguy.github.io/qwencandle/simple/"
 explicit = true
 
+# The CUDA build (X+cu130). It loads CUDA on first use, so without an NVIDIA
+# GPU it still imports and runs on the CPU, like torch's CUDA wheels.
+[[tool.uv.index]]
+name = "qwencandle-cu130"
+url = "https://andrewtheguy.github.io/qwencandle/cu130/simple/"
+explicit = true
+
 [tool.uv.sources]
-qwencandle = { index = "qwencandle" }
+qwencandle = [
+    { index = "qwencandle-cu130", marker = "sys_platform == 'linux' and platform_machine == 'x86_64'" },
+    { index = "qwencandle", marker = "sys_platform != 'linux' or platform_machine != 'x86_64'" },
+]
 
 [tool.hatch.metadata]
 allow-direct-references = true
