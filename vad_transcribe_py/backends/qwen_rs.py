@@ -107,11 +107,10 @@ class QwenASRRsBackend(TranscriberBase):
         """Load Qwen3-ASR model via the qwencandle Rust bindings."""
         try:
             from qwencandle import QwenAsr
-        except ImportError:
-            raise ImportError(
-                "qwencandle is not installed. "
-                "Install with: uv pip install qwencandle"
-            )
+        except ImportError as e:
+            # Keep the cause: an installed wheel can also fail to load (e.g. a
+            # glibc it was not built for), which "not installed" would hide.
+            raise ImportError(f"qwencandle could not be imported: {e}") from e
 
         logger.info("Loading qwencandle model (device=%s)...", self._device)
         self._model = QwenAsr(self._device, model_id=model)
