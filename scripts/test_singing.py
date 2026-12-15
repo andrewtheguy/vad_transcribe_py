@@ -1,4 +1,4 @@
-"""Transcribe any source ffmpeg can read and highlight the lines flagged as singing.
+"""Transcribe any source ffmpeg can read and show where singing starts and ends.
 
 Usage (works from any directory):
 
@@ -13,8 +13,8 @@ as an HLS .m3u8 (stop it with Ctrl-C). Runs
     ffmpeg ... -f wav - | vad-transcribe-py transcribe --stdin --flag-singing ...
 
 and reads its JSONL. Prints each transcript line as it arrives, singing ones
-marked with a note symbol (bold magenta on a terminal), then the merged singing
-ranges. ffmpeg and transcribe logs go to a temp file, shown only if one fails.
+marked with a note symbol (bold magenta on a terminal), with a line where
+singing starts and where it ends, then the singing ranges. ffmpeg and transcribe logs go to a temp file, shown only if one fails.
 
 The JSONL is written as it arrives to ``<name>.singing.jsonl.partial`` in the
 current directory, where ``<name>`` is the file name for a file, or
@@ -42,7 +42,7 @@ import time
 from collections import deque
 from urllib.parse import urlparse
 
-from vad_transcribe_py.cli import TRANSCRIBE_BACKENDS, format_timestamp, singing_ranges
+from vad_transcribe_py.cli import TRANSCRIBE_BACKENDS
 
 PARTIAL_SUFFIX = ".partial"
 
@@ -92,52 +92,77 @@ def finalize_jsonl(partial: str, stem: str) -> str:
 
 
 class TranscriptPrinter:
-    """Prints transcript lines and collects per-segment singing flags."""
+    """Prints transcript lines and singing boundaries, and collects singing ranges."""
 
     def __init__(self, color: bool):
         self.on = "\033[1;35m" if color else ""
         self.off = "\033[0m" if color else ""
-        self.flags: list[tuple[float, float, bool]] = []
+        self.ranges: list[tuple[str, str, float]] = []  # (start, end, prob) from singing_end
+        self.open_start: str | None = None  # a singing_start not yet ended
         self.segments = 0  # VAD segments seen
-        self.flagging = False  # whether any record carried a singing flag
+        self.flagging = False  # whether any transcript carried a singing score
         self.ended = False  # saw stream_end
-        self._segment_start = 0.0
-        self._segment_singing = False
+        # Lines of the segment being read, keyed for time order: a segment's
+        # singing_start / singing_end records come before its transcripts.
+        self._pending: list[tuple[tuple[int, int], str]] | None = None
 
     def mark(self, text: str) -> str:
         return f"{self.on}♪ {text}{self.off}"
+
+    def _emit(self, key: tuple[int, int], text: str) -> None:
+        """Print now, or hold until the end of the segment being read."""
+        if self._pending is None:
+            print(text, flush=True)
+        else:
+            self._pending.append((key, text))
+
+    def _flush(self) -> None:
+        """Print the held lines in time order (a marker before a line that starts with it)."""
+        for _, text in sorted(self._pending or [], key=lambda item: item[0]):
+            print(text, flush=True)
+        self._pending = None
 
     def handle(self, record: dict) -> None:
         kind = record.get("type")
         if kind == "segment_start":
             self.segments += 1
-            self._segment_start = record["timestamp_ms"] / 1000
-            self._segment_singing = bool(record.get("possible_singing"))
-            self.flagging = self.flagging or record.get("possible_singing") is not None
+            self._pending = []
         elif kind == "segment_end":
-            self.flags.append((self._segment_start, record["timestamp_ms"] / 1000, self._segment_singing))
+            self._flush()
+        elif kind == "singing_start":
+            self.flagging = True
+            self.open_start = record["timestamp_formatted"]
+            self._emit((record["timestamp_ms"], 0), self.mark(f"--- singing starts at {self.open_start} ---"))
+        elif kind == "singing_end":
+            self.flagging = True
+            self.open_start = None
+            self.ranges.append((record["start_formatted"], record["timestamp_formatted"], record["singing_prob"]))
+            self._emit((record["timestamp_ms"], -1),
+                       self.mark(f"--- singing ends at {record['timestamp_formatted']} ---"))
         elif kind == "transcript":
+            self.flagging = self.flagging or record.get("singing_prob") is not None
             line = f"[{record['start_formatted']} -> {record['end_formatted']}] {record['text']}"
-            print(self.mark(line) if record.get("possible_singing") else f"  {line}", flush=True)
+            self._emit((record["start_ms"], 1), self.mark(line) if record.get("possible_singing") else f"  {line}")
         elif kind == "stream_end":
             self.ended = True
 
     def print_ranges(self) -> None:
+        self._flush()  # a segment cut off by an interrupted stream
         print()
         if not self.segments:
             print("No speech segments found.")
             return
         if not self.flagging:
-            print("No singing flags in the input (run transcribe with --flag-singing).")
+            print("No singing scores in the input (run transcribe with --flag-singing).")
             return
-        ranges = singing_ranges(self.flags)
-        if not ranges:
+        if not self.ranges and self.open_start is None:
             print("No possible singing found.")
             return
         print("Possible singing:")
-        for start, end, count in ranges:
-            print(self.mark(f"{format_timestamp(start)} -> {format_timestamp(end)} "
-                            f"({count} segment{'s' if count != 1 else ''})"))
+        for start, end, prob in self.ranges:
+            print(self.mark(f"{start} -> {end} (p={prob:.2f})"))
+        if self.open_start is not None:
+            print(self.mark(f"{self.open_start} -> (no end received)"))
 
 
 def transcribe_command(args: argparse.Namespace) -> list[str]:
@@ -225,7 +250,7 @@ def run(args: argparse.Namespace) -> int:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Transcribe SOURCE with --flag-singing and highlight the lines flagged as singing.",
+        description="Transcribe SOURCE with --flag-singing and show where singing starts and ends.",
     )
     parser.add_argument("source", help="a file, URL or live stream ffmpeg can read")
     parser.add_argument("--language", default="en",

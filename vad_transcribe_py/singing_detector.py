@@ -1,10 +1,10 @@
-"""Flag VAD segments that are likely singing, using an AudioSet classifier.
+"""Find where singing starts and ends inside VAD segments, using an AudioSet classifier.
 
 Silero VAD treats sung vocals over a backing track as speech, so songs inside
 podcasts reach the ASR backend as ordinary segments. This module scores each
 segment with the Audio Spectrogram Transformer fine-tuned on AudioSet
-(``MIT/ast-finetuned-audioset-10-10-0.4593``) and reports how much the audio
-looks like singing.
+(``MIT/ast-finetuned-audioset-10-10-0.4593``) and reports, along the segment's
+own time line, how much the audio looks like singing.
 
 AudioSet is multi-label, so each class gets an independent sigmoid score. Two
 signals feed the singing score, taken per window:
@@ -21,14 +21,18 @@ module only scores segments the VAD already judged to contain voice, "music
 that is not speech" there almost always means sung vocals. Unaccompanied
 singing (a cappella) is not a target and may score low.
 
-AST sees a fixed ~10.24 s window. Longer segments are split into overlapping
-windows; the segment score is the mean of the window scores, so a long talk
-segment with a short song tail is not flagged by the tail alone. The per-window
-maximum is reported alongside it.
+AST sees a fixed 10 s window, and VAD segments are often shorter than that
+(a song breaks into one segment per sung line). Each segment is therefore split
+into spans of at most ``HOP_SECONDS``, and each span is scored by the 10 s of
+stream audio centred on it: the segment plus the audio around it, as far as
+the caller can supply (``timeline``'s ``context``). A short segment then gets
+the song around it rather than padding. Where the score crosses the threshold
+lands within about a span of the real boundary. The caller turns the span
+scores into singing ranges.
 """
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import numpy as np
 import numpy.typing as npt
@@ -38,15 +42,16 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_SINGING_MODEL = "MIT/ast-finetuned-audioset-10-10-0.4593"
 DEFAULT_SINGING_THRESHOLD = 0.5
+DEFAULT_SINGING_HOLD_THRESHOLD = 0.4
 
 SAMPLE_RATE = 16000
 WINDOW_SECONDS = 10.0
-HOP_SECONDS = 5.0
-# A trailing window shorter than this is dropped when earlier windows exist:
-# a sliver of audio padded to 10 s gives an unreliable score.
-MIN_TAIL_SECONDS = 2.0
+# Longest span one window scores: the precision of singing start and end
+# times. Halving it doubles the classifier's work (about 2.5 min per audio hour
+# at 2.5 s on an M-series GPU).
+HOP_SECONDS = 2.5
 # Windows per classifier forward pass. Bounds memory on long VAD segments
-# (Nemotron allows 30 min segments, about 360 windows).
+# (Nemotron allows 30 min segments, about 720 windows).
 BATCH_WINDOWS = 8
 
 SINGING_LABELS = (
@@ -68,23 +73,49 @@ SPEECH_LABEL = "Speech"
 
 
 @dataclass
-class SingingScore:
-    """Singing classification for one stretch of audio."""
-    singing_prob: float
-    """Mean over windows of ``max(top singing-class score, Music * (1 - Speech))``."""
-    singing_prob_max: float
-    """Highest per-window singing score."""
-    singing_class_prob: float
-    """Mean over windows of the top singing-class score alone."""
-    music_prob: float
-    """Mean over windows of the ``Music`` class score."""
-    speech_prob: float
-    """Mean over windows of the ``Speech`` class score."""
-    top_labels: list[tuple[str, float]] = field(default_factory=list)
-    """Highest-scoring AudioSet classes, averaged over windows."""
+class SingingTimeline:
+    """Singing scores of one VAD segment, placed on the stream's clock.
 
-    def is_singing(self, threshold: float = DEFAULT_SINGING_THRESHOLD) -> bool:
-        return self.singing_prob >= threshold
+    Span ``i`` is ``[edges[i], edges[i + 1])`` in seconds, scored by the window
+    centred on it. The spans tile the segment from its start to its end.
+    """
+    edges: npt.NDArray[np.float64]
+    """Span boundaries in stream seconds, one more than ``scores``."""
+    scores: npt.NDArray[np.float32]
+    """Per-span ``max(top singing-class score, Music * (1 - Speech))``."""
+    singing: npt.NDArray[np.bool_] | None = None
+    """Per-span: inside a singing range. Set by the caller that decides the ranges."""
+
+    @property
+    def start(self) -> float:
+        return float(self.edges[0])
+
+    @property
+    def end(self) -> float:
+        return float(self.edges[-1])
+
+    def _mean(self, values: npt.NDArray, start: float, end: float) -> float:
+        """Duration-weighted mean of per-span ``values`` over ``[start, end]``, clipped to the segment.
+
+        An empty or out-of-segment interval gets the value of the span nearest to it.
+        """
+        lo = min(max(start, self.start), self.end)
+        hi = min(max(end, self.start), self.end)
+        overlap = np.clip(np.minimum(self.edges[1:], hi) - np.maximum(self.edges[:-1], lo), 0.0, None)
+        total = overlap.sum()
+        if total <= 0:
+            index = int(np.searchsorted(self.edges, lo, side="right")) - 1
+            return float(values[min(max(index, 0), len(values) - 1)])
+        return float((overlap * values).sum() / total)
+
+    def mean_prob(self, start: float, end: float) -> float:
+        """Duration-weighted mean score over ``[start, end]``."""
+        return self._mean(self.scores, start, end)
+
+    def singing_fraction(self, start: float, end: float) -> float:
+        """Share of ``[start, end]`` inside a singing range; needs ``singing`` set."""
+        assert self.singing is not None, "singing ranges not decided yet"
+        return self._mean(self.singing.astype(np.float64), start, end)
 
 
 def _resolve_device(device: str | None) -> str:
@@ -97,27 +128,34 @@ def _resolve_device(device: str | None) -> str:
     return "cpu"
 
 
-def split_windows(
-    audio: npt.NDArray[np.float32],
+def plan_windows(
+    n_samples: int,
+    seg_lo: int,
+    seg_hi: int,
     sample_rate: int = SAMPLE_RATE,
     window_seconds: float = WINDOW_SECONDS,
     hop_seconds: float = HOP_SECONDS,
-    min_tail_seconds: float = MIN_TAIL_SECONDS,
-) -> list[npt.NDArray[np.float32]]:
-    """Split audio into overlapping windows for the classifier.
+) -> tuple[npt.NDArray[np.float64], list[int]]:
+    """Split a segment into spans and place a classifier window on each.
 
-    Audio no longer than one window is returned whole. The last window is
-    aligned to the end of the audio so no samples are left out.
+    The segment is samples ``[seg_lo, seg_hi)`` of an ``n_samples`` signal that
+    may hold context on either side. It is cut into equal spans of at most
+    ``hop_seconds``. Each span's window is ``window_seconds`` centred on the
+    span, moved inward where the signal ends; a signal shorter than one window
+    is one window, padded by the feature extractor.
+
+    Returns the span edges in samples of the signal (one more than the spans)
+    and each span's window start sample.
     """
+    length = seg_hi - seg_lo
+    n_spans = max(1, int(np.ceil(length / (hop_seconds * sample_rate))))
+    edges = seg_lo + np.arange(n_spans + 1, dtype=np.float64) * length / n_spans
     window = int(window_seconds * sample_rate)
-    hop = int(hop_seconds * sample_rate)
-    if len(audio) <= window:
-        return [audio]
-    starts = list(range(0, len(audio) - window + 1, hop))
-    last_end = starts[-1] + window
-    if len(audio) - last_end >= int(min_tail_seconds * sample_rate):
-        starts.append(len(audio) - window)
-    return [audio[s:s + window] for s in starts]
+    if n_samples <= window:
+        return edges, [0] * n_spans
+    centres = (edges[:-1] + edges[1:]) / 2
+    starts = np.clip(np.round(centres - window / 2), 0, n_samples - window).astype(int)
+    return edges, [int(x) for x in starts]
 
 
 class SingingDetector:
@@ -127,14 +165,12 @@ class SingingDetector:
         self,
         model_name: str = DEFAULT_SINGING_MODEL,
         device: str | None = None,
-        top_k: int = 5,
     ):
         # Imported here so the CLI can read this module's defaults without
         # paying for the transformers import unless --flag-singing is used.
         from transformers import ASTFeatureExtractor, ASTForAudioClassification
 
         self.device = _resolve_device(device)
-        self.top_k = top_k
         logger.info("Loading singing classifier %s on %s...", model_name, self.device)
         self.feature_extractor = ASTFeatureExtractor.from_pretrained(model_name)
         self.model = ASTForAudioClassification.from_pretrained(model_name)
@@ -144,15 +180,13 @@ class SingingDetector:
         id2label = self.model.config.id2label
         if not id2label:
             raise ValueError(f"{model_name} has no id2label mapping; expected an AudioSet classifier")
-        self.labels: dict[int, str] = {int(i): label for i, label in id2label.items()}
-        label2id = {label: i for i, label in self.labels.items()}
+        label2id = {label: int(i) for i, label in id2label.items()}
         self.singing_ids = [label2id[label] for label in SINGING_LABELS]
         self.music_id = label2id[MUSIC_LABEL]
         self.speech_id = label2id[SPEECH_LABEL]
 
-    def window_probs(self, audio: npt.NDArray[np.float32]) -> npt.NDArray[np.float32]:
-        """Return per-window sigmoid scores, shape ``(n_windows, n_classes)``."""
-        windows = split_windows(audio)
+    def window_probs(self, windows: list[npt.NDArray[np.float32]]) -> npt.NDArray[np.float32]:
+        """Return sigmoid scores per window, shape ``(n_windows, n_classes)``."""
         probs = np.concatenate(
             [self._batch_probs(windows[i:i + BATCH_WINDOWS]) for i in range(0, len(windows), BATCH_WINDOWS)],
             axis=0,
@@ -171,19 +205,29 @@ class SingingDetector:
         logits = self.model(input_values=inputs["input_values"].to(self.device)).logits
         return torch.sigmoid(logits.float()).cpu().numpy()
 
-    def score(self, audio: npt.NDArray[np.float32]) -> SingingScore:
-        """Score 16 kHz mono float32 audio."""
-        probs = self.window_probs(audio)
+    def timeline(
+        self,
+        audio: npt.NDArray[np.float32],
+        start: float = 0.0,
+        before: npt.NDArray[np.float32] | None = None,
+        after: npt.NDArray[np.float32] | None = None,
+    ) -> SingingTimeline:
+        """Score a segment of 16 kHz mono float32 audio that begins ``start`` seconds into the stream.
+
+        ``before`` and ``after`` are the stream audio just before and after the
+        segment, used only as window context.
+        """
+        before = before if before is not None else np.zeros(0, dtype=np.float32)
+        after = after if after is not None else np.zeros(0, dtype=np.float32)
+        signal = np.concatenate([before, audio, after]).astype(np.float32, copy=False)
+        edges, starts = plan_windows(len(signal), len(before), len(before) + len(audio))
+        window = int(WINDOW_SECONDS * SAMPLE_RATE)
+        unique = sorted(set(starts))
+        probs = self.window_probs([signal[s:s + window] for s in unique])
+        probs = probs[[unique.index(s) for s in starts]]
         singing_class = probs[:, self.singing_ids].max(axis=1)
         music_not_speech = probs[:, self.music_id] * (1.0 - probs[:, self.speech_id])
-        singing_per_window = np.maximum(singing_class, music_not_speech)
-        mean_probs = probs.mean(axis=0)
-        top = np.argsort(mean_probs)[::-1][: self.top_k]
-        return SingingScore(
-            singing_prob=float(singing_per_window.mean()),
-            singing_prob_max=float(singing_per_window.max()),
-            singing_class_prob=float(singing_class.mean()),
-            music_prob=float(mean_probs[self.music_id]),
-            speech_prob=float(mean_probs[self.speech_id]),
-            top_labels=[(self.labels[int(i)], float(mean_probs[i])) for i in top],
+        return SingingTimeline(
+            edges=start + (edges - len(before)) / SAMPLE_RATE,
+            scores=np.maximum(singing_class, music_not_speech).astype(np.float32),
         )

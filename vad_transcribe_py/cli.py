@@ -7,11 +7,13 @@ import subprocess
 import sys
 import threading
 import uuid
+from collections import deque
 from typing import IO, TYPE_CHECKING
 
 from dotenv import load_dotenv
 
 import numpy as np
+import numpy.typing as npt
 from scipy import signal
 
 from vad_transcribe_py.audio_transcriber import (
@@ -35,10 +37,15 @@ from vad_transcribe_py.vad_processor import (
     DEFAULT_LOOK_BACK_SECONDS,
 )
 from vad_transcribe_py.file_lock import acquire_lock, LockError
-from vad_transcribe_py.singing_detector import DEFAULT_SINGING_MODEL, DEFAULT_SINGING_THRESHOLD
+from vad_transcribe_py.singing_detector import (
+    DEFAULT_SINGING_HOLD_THRESHOLD,
+    DEFAULT_SINGING_MODEL,
+    DEFAULT_SINGING_THRESHOLD,
+    WINDOW_SECONDS,
+)
 
 if TYPE_CHECKING:
-    from vad_transcribe_py.singing_detector import SingingDetector, SingingScore
+    from vad_transcribe_py.singing_detector import SingingDetector, SingingTimeline
 
 logger = logging.getLogger(__name__)
 
@@ -282,19 +289,25 @@ def save_audio_segment(
     return output_path
 
 
-def singing_fields(singing: "SingingScore | None", threshold: float) -> dict[str, float | bool | None]:
-    """JSONL singing fields: null without a score, else the full-precision score and flag."""
+def singing_fields(singing: "SingingTimeline | None", start: float, end: float) -> dict[str, float | bool | None]:
+    """JSONL singing fields for ``[start, end]``.
+
+    Null without a timeline; else the mean score over the interval and whether
+    most of it lies inside a singing range.
+    """
     if singing is None:
         return {"singing_prob": None, "possible_singing": None}
-    return {"singing_prob": singing.singing_prob, "possible_singing": singing.is_singing(threshold)}
+    return {
+        "singing_prob": singing.mean_prob(start, end),
+        "possible_singing": singing.singing_fraction(start, end) >= 0.5,
+    }
 
 
 def write_jsonl_segment(
     segment: TranscribedSegment,
     output_file: IO[str],
     clip_repetitions: bool = False,
-    singing: "SingingScore | None" = None,
-    singing_threshold: float = DEFAULT_SINGING_THRESHOLD,
+    singing: "SingingTimeline | None" = None,
 ) -> None:
     """Write a single transcription segment as JSONL to the output file.
 
@@ -303,9 +316,11 @@ def write_jsonl_segment(
     with an ``(indistinguishable speech)`` placeholder. The meaningful prefix is
     preserved.
 
-    ``singing`` is the singing score of the VAD segment this transcript came
-    from (``--flag-singing``); without it, ``singing_prob`` and
-    ``possible_singing`` are written as null.
+    ``singing`` is the singing timeline of the VAD segment this transcript came
+    from (``--flag-singing``), with its singing ranges decided. ``singing_prob``
+    is its mean score over the line's own start and end; ``possible_singing``
+    is whether most of the line lies inside a singing range. Without it, both
+    are written as null.
     """
     text = segment.text
     repetition_patterns_clipped: list[str] = []
@@ -322,7 +337,7 @@ def write_jsonl_segment(
         "end_formatted": format_timestamp(segment.end),
         "prompt_retry": segment.prompt_retry,
         "repetition_patterns_clipped": repetition_patterns_clipped,
-        **singing_fields(singing, singing_threshold),
+        **singing_fields(singing, segment.start, segment.end),
     }, ensure_ascii=False)
     output_file.write(line + "\n")
     output_file.flush()
@@ -339,7 +354,7 @@ def write_jsonl_boundary(
     event: str,
     timestamp: float,
     output_file: IO[str],
-    extra: dict[str, float | bool | None] | None = None,
+    extra: dict[str, float | str | bool | None] | None = None,
 ) -> None:
     """Write a segment boundary event as JSONL.
 
@@ -347,7 +362,7 @@ def write_jsonl_boundary(
         event: "segment_start" or "segment_end"
         timestamp: The timestamp of the boundary in seconds
         output_file: File object to write to
-        extra: Additional fields for the record (singing fields on segment_start)
+        extra: Additional fields for the record
     """
     line = json.dumps({
         "type": event,
@@ -359,74 +374,166 @@ def write_jsonl_boundary(
     output_file.flush()
 
 
+class SingingTracker:
+    """Score VAD segments for singing and write ``singing_start`` / ``singing_end`` records.
+
+    Each segment is scored in short spans (see ``singing_detector``), with the
+    stream audio around it as window context: ``feed`` every chunk of audio
+    the VAD sees, and keep the last ``CONTEXT_SECONDS`` of it.
+
+    A range opens at a span scoring at least ``threshold`` and stays open
+    while spans score at least ``hold_threshold``, so a song whose score
+    wavers around the threshold stays one range. It also stays open across
+    the gap between VAD segments while the end of one and the start of the
+    next both hold, so a song broken up by pauses or instrumental bars is one
+    range. A range's ``singing_end`` is therefore written once the audio after
+    it has been scored (the next segment, or the end of the stream), and
+    repeats the range's start.
+    """
+
+    CONTEXT_SECONDS = 30.0
+    """Stream audio kept for context: covers the 5 s before a segment of up to about 20 s."""
+
+    def __init__(self, detector: "SingingDetector", output_file: IO[str],
+                 threshold: float = DEFAULT_SINGING_THRESHOLD,
+                 hold_threshold: float = DEFAULT_SINGING_HOLD_THRESHOLD):
+        if hold_threshold > threshold:
+            raise ValueError(f"hold threshold {hold_threshold} is above the threshold {threshold}")
+        self.detector = detector
+        self.output_file = output_file
+        self.threshold = threshold
+        self.hold_threshold = hold_threshold
+        self.ranges: list[tuple[float, float, float]] = []
+        """Closed ranges as (start, end, duration-weighted mean score)."""
+        self._open_start: float | None = None
+        self._open_end = 0.0
+        self._weighted = 0.0
+        self._duration = 0.0
+        self._chunks: deque[npt.NDArray[np.float32]] = deque()
+        self._buffered = 0
+        self._buffer_end = 0.0
+
+    def feed(self, audio: npt.NDArray[np.float32], start: float) -> None:
+        """Keep stream audio beginning ``start`` seconds in, for window context."""
+        self._chunks.append(audio)
+        self._buffered += len(audio)
+        self._buffer_end = start + len(audio) / TARGET_SAMPLE_RATE
+        keep = int(self.CONTEXT_SECONDS * TARGET_SAMPLE_RATE)
+        while self._buffered - len(self._chunks[0]) >= keep:
+            self._buffered -= len(self._chunks.popleft())
+
+    def _context(self, segment: AudioSegment) -> tuple[npt.NDArray[np.float32], npt.NDArray[np.float32]]:
+        """Up to half a window of buffered stream audio before and after the segment."""
+        empty = np.zeros(0, dtype=np.float32)
+        if not self._chunks:
+            return empty, empty
+        assert segment.duration_seconds is not None
+        buffer = np.concatenate(self._chunks)
+        buffer_start = self._buffer_end - len(buffer) / TARGET_SAMPLE_RATE
+        half = WINDOW_SECONDS / 2
+
+        def offset(t: float) -> int:
+            # In samples, so float drift in the accumulated timestamps cancels out.
+            return round((t - buffer_start) * TARGET_SAMPLE_RATE)
+
+        def index(t: float) -> int:
+            return min(max(offset(t), 0), len(buffer))
+
+        seg_end = segment.start + segment.duration_seconds
+        before = buffer[index(segment.start - half):index(segment.start)]
+        # A segment cut back from the hard limit can end before the buffer
+        # begins; the audio right after it is gone, so it gets none.
+        after = buffer[index(seg_end):index(seg_end + half)] if offset(seg_end) >= 0 else empty
+        return before, after
+
+    def score(self, segment: AudioSegment) -> "SingingTimeline":
+        """Score a segment and close the open range if the segment does not continue it.
+
+        Call before the segment's ``segment_start`` record, so the ``singing_end``
+        of a range that ended with the previous segment comes first.
+        """
+        before, after = self._context(segment)
+        timeline = self.detector.timeline(segment.audio, segment.start, before, after)
+        if self._open_start is not None and timeline.scores[0] < self.hold_threshold:
+            self._close()
+        return timeline
+
+    def write_events(self, timeline: "SingingTimeline") -> None:
+        """Decide the singing spans of a scored segment and write the starts and ends inside it."""
+        singing = np.zeros(len(timeline.scores), dtype=bool)
+        for i, score in enumerate(timeline.scores):
+            lo, hi = float(timeline.edges[i]), float(timeline.edges[i + 1])
+            if self._open_start is None:
+                if score < self.threshold:
+                    continue
+                self._open_start = lo
+                self._weighted = self._duration = 0.0
+                write_jsonl_boundary("singing_start", lo, self.output_file)
+                logger.info("[SINGING] Singing started at %s", format_timestamp(lo))
+            elif score < self.hold_threshold:
+                self._close()
+                continue
+            singing[i] = True
+            self._open_end = hi
+            self._weighted += float(score) * (hi - lo)
+            self._duration += hi - lo
+        timeline.singing = singing
+
+    def finish(self) -> list[tuple[float, float, float]]:
+        """Close a range still open at the end of the audio; return all ranges."""
+        if self._open_start is not None:
+            self._close()
+        return self.ranges
+
+    def _close(self) -> None:
+        assert self._open_start is not None
+        start, end = self._open_start, self._open_end
+        prob = self._weighted / self._duration if self._duration > 0 else 0.0
+        self._open_start = None
+        self.ranges.append((start, end, prob))
+        write_jsonl_boundary("singing_end", end, self.output_file, {
+            "start_ms": round(start * 1000),
+            "start_formatted": format_timestamp(start),
+            "singing_prob": prob,
+        })
+        logger.info("[SINGING] Singing ended at %s (started %s, p=%.2f)",
+                    format_timestamp(end), format_timestamp(start), prob)
+
+    def log_summary(self) -> None:
+        """Log every singing range found; call after ``finish``."""
+        if not self.ranges:
+            logger.info("[SINGING] No possible singing found (threshold %.2f, hold %.2f)",
+                        self.threshold, self.hold_threshold)
+            return
+        logger.info("[SINGING] Possible singing (threshold %.2f, hold %.2f):", self.threshold, self.hold_threshold)
+        for start, end, prob in self.ranges:
+            logger.info("[SINGING]   %s -> %s (%.1fs, p=%.2f)",
+                        format_timestamp(start), format_timestamp(end), end - start, prob)
+
+
 def transcribe_vad_segment(
     segment: AudioSegment,
     index: int,
     transcriber: AudioTranscriber,
     output_file: IO[str],
     clip_repetitions: bool = False,
-    singing_detector: "SingingDetector | None" = None,
-    singing_threshold: float = DEFAULT_SINGING_THRESHOLD,
-) -> bool | None:
-    """Transcribe one VAD segment and write its boundary and transcript records.
-
-    Returns whether the segment was flagged as possible singing, or None when
-    no singing detector is given.
-    """
+    singing: SingingTracker | None = None,
+) -> None:
+    """Transcribe one VAD segment and write its boundary, singing and transcript records."""
     assert segment.duration_seconds is not None
     start_fmt = format_timestamp(segment.start)
     logger.info("[VAD] Segment %d: %s (%.2fs), duration=%.2fs", index, start_fmt, segment.start, segment.duration_seconds)
 
-    singing = None
-    if singing_detector is not None:
-        singing = singing_detector.score(segment.audio)
-        if singing.is_singing(singing_threshold):
-            logger.info("[SINGING] Segment %d: possible singing (p=%.2f, music=%.2f, speech=%.2f)",
-                        index, singing.singing_prob, singing.music_prob, singing.speech_prob)
-
-    write_jsonl_boundary("segment_start", segment.start, output_file, singing_fields(singing, singing_threshold))
+    timeline = singing.score(segment) if singing is not None else None
+    write_jsonl_boundary("segment_start", segment.start, output_file)
+    if singing is not None and timeline is not None:
+        singing.write_events(timeline)
 
     transcribed = transcriber.transcribe(segment.audio, segment.start)
     for ts in transcribed:
-        write_jsonl_segment(
-            ts, output_file, clip_repetitions=clip_repetitions,
-            singing=singing, singing_threshold=singing_threshold,
-        )
+        write_jsonl_segment(ts, output_file, clip_repetitions=clip_repetitions, singing=timeline)
 
     write_jsonl_boundary("segment_end", segment.start + segment.duration_seconds, output_file)
-    return singing.is_singing(singing_threshold) if singing is not None else None
-
-
-def singing_ranges(flags: list[tuple[float, float, bool]]) -> list[tuple[float, float, int]]:
-    """Merge runs of consecutive flagged VAD segments into (start, end, count) ranges.
-
-    ``flags`` holds (start, end, flagged) per VAD segment, in order. An unflagged
-    segment ends a range.
-    """
-    ranges: list[tuple[float, float, int]] = []
-    in_range = False
-    for start, end, flagged in flags:
-        if not flagged:
-            in_range = False
-        elif in_range:
-            range_start, _, count = ranges[-1]
-            ranges[-1] = (range_start, end, count + 1)
-        else:
-            ranges.append((start, end, 1))
-            in_range = True
-    return ranges
-
-
-def log_singing_summary(flags: list[tuple[float, float, bool]], threshold: float) -> None:
-    """Log the merged time ranges flagged as possible singing."""
-    ranges = singing_ranges(flags)
-    if not ranges:
-        logger.info("[SINGING] No possible singing found (threshold %.2f)", threshold)
-        return
-    logger.info("[SINGING] Possible singing (threshold %.2f):", threshold)
-    for start, end, count in ranges:
-        logger.info("[SINGING]   %s -> %s (%d segment%s)",
-                    format_timestamp(start), format_timestamp(end), count, "" if count == 1 else "s")
 
 
 def stream_transcribe_with_vad(
@@ -442,6 +549,7 @@ def stream_transcribe_with_vad(
     clip_repetitions: bool = False,
     singing_detector: "SingingDetector | None" = None,
     singing_threshold: float = DEFAULT_SINGING_THRESHOLD,
+    singing_hold_threshold: float = DEFAULT_SINGING_HOLD_THRESHOLD,
 ) -> int:
     """
     Stream audio through VAD and transcribe each segment immediately.
@@ -457,8 +565,9 @@ def stream_transcribe_with_vad(
         look_back_seconds: Look-back buffer in seconds for segment start
         hard_limit_seconds: Hard limit on segment duration (from transcriber)
         clip_repetitions: Truncate heavily-repetitive transcript text
-        singing_detector: When set, score each VAD segment for singing
-        singing_threshold: Singing probability at which a segment is flagged
+        singing_detector: When set, find where singing starts and ends in each VAD segment
+        singing_threshold: Singing probability at which a singing range starts
+        singing_hold_threshold: Singing probability a range needs to stay open
 
     Returns:
         Number of segments transcribed
@@ -466,19 +575,16 @@ def stream_transcribe_with_vad(
     write_jsonl_marker("stream_start", output_file)
     segment_count = 0
 
-    singing_flags: list[tuple[float, float, bool]] = []
+    singing = (SingingTracker(singing_detector, output_file, singing_threshold, singing_hold_threshold)
+               if singing_detector else None)
 
     def on_segment_complete(segment: AudioSegment) -> None:
         nonlocal segment_count
-        flagged = transcribe_vad_segment(
+        transcribe_vad_segment(
             segment, segment_count, transcriber, output_file,
             clip_repetitions=clip_repetitions,
-            singing_detector=singing_detector,
-            singing_threshold=singing_threshold,
+            singing=singing,
         )
-        if flagged is not None:
-            assert segment.duration_seconds is not None
-            singing_flags.append((segment.start, segment.start + segment.duration_seconds, flagged))
         segment_count += 1
 
     speech_detector = SpeechDetector(
@@ -503,6 +609,8 @@ def stream_transcribe_with_vad(
 
         while len(buffer) >= window_size:
             window = np.array(buffer[:window_size], dtype=np.float32)
+            if singing is not None:
+                singing.feed(window, current_ts)
             speech_detector.process_window(window, current_ts)
             buffer = buffer[window_size:]
             current_ts += window_size / TARGET_SAMPLE_RATE
@@ -512,10 +620,12 @@ def stream_transcribe_with_vad(
 
     logger.info("End of stream: %d chunks, %.2fs", chunks_read, current_ts)
     speech_detector.flush()
+    if singing is not None:
+        singing.finish()
     write_jsonl_marker("stream_end", output_file)
     logger.info("Found %d speech segments", segment_count)
-    if singing_detector is not None:
-        log_singing_summary(singing_flags, singing_threshold)
+    if singing is not None:
+        singing.log_summary()
     return segment_count
 
 
@@ -534,6 +644,7 @@ def stream_transcribe_stdin_with_vad(
     clip_repetitions: bool = False,
     singing_detector: "SingingDetector | None" = None,
     singing_threshold: float = DEFAULT_SINGING_THRESHOLD,
+    singing_hold_threshold: float = DEFAULT_SINGING_HOLD_THRESHOLD,
 ) -> int:
     """
     Stream WAV audio from stdin through VAD and transcribe each segment immediately.
@@ -548,8 +659,9 @@ def stream_transcribe_stdin_with_vad(
         look_back_seconds: Look-back buffer in seconds for segment start
         hard_limit_seconds: Hard limit on segment duration (from transcriber)
         clip_repetitions: Truncate heavily-repetitive transcript text
-        singing_detector: When set, score each VAD segment for singing
-        singing_threshold: Singing probability at which a segment is flagged
+        singing_detector: When set, find where singing starts and ends in each VAD segment
+        singing_threshold: Singing probability at which a singing range starts
+        singing_hold_threshold: Singing probability a range needs to stay open
 
     Returns:
         Number of segments transcribed
@@ -558,19 +670,16 @@ def stream_transcribe_stdin_with_vad(
     output_file = sys.stdout
     write_jsonl_marker("stream_start", output_file)
 
-    singing_flags: list[tuple[float, float, bool]] = []
+    singing = (SingingTracker(singing_detector, output_file, singing_threshold, singing_hold_threshold)
+               if singing_detector else None)
 
     def on_segment_complete(segment: AudioSegment) -> None:
         nonlocal segment_count
-        flagged = transcribe_vad_segment(
+        transcribe_vad_segment(
             segment, segment_count, transcriber, output_file,
             clip_repetitions=clip_repetitions,
-            singing_detector=singing_detector,
-            singing_threshold=singing_threshold,
+            singing=singing,
         )
-        if flagged is not None:
-            assert segment.duration_seconds is not None
-            singing_flags.append((segment.start, segment.start + segment.duration_seconds, flagged))
         segment_count += 1
 
     speech_detector = SpeechDetector(
@@ -633,6 +742,8 @@ def stream_transcribe_stdin_with_vad(
 
                 while len(buffer) >= window_size:
                     window = np.array(buffer[:window_size], dtype=np.float32)
+                    if singing is not None:
+                        singing.feed(window, current_ts)
                     speech_detector.process_window(window, current_ts)
                     buffer = buffer[window_size:]
                     current_ts += window_size / TARGET_SAMPLE_RATE
@@ -648,11 +759,13 @@ def stream_transcribe_stdin_with_vad(
         else:
             logger.info("End of stream: %d chunks, %.2fs", chunks_read, current_ts)
         speech_detector.flush()
+        if singing is not None:
+            singing.finish()
         if not stop_requested:
             write_jsonl_marker("stream_end", output_file)
         logger.info("Found %d speech segments", segment_count)
-        if singing_detector is not None:
-            log_singing_summary(singing_flags, singing_threshold)
+        if singing is not None:
+            singing.log_summary()
     finally:
         if handle_sigint:
             os_signal.signal(os_signal.SIGINT, os_signal.default_int_handler)
@@ -904,12 +1017,18 @@ def main():
                                         'Off by default.')
     parser_transcribe.add_argument('--flag-singing', action='store_true',
                                    help='Score each VAD segment with the AudioSet AST classifier '
-                                        f'({DEFAULT_SINGING_MODEL}) and mark likely singing '
-                                        'in the JSONL (singing_prob, possible_singing) and on stderr. '
+                                        f'({DEFAULT_SINGING_MODEL}) and write where singing starts '
+                                        'and ends (singing_start / singing_end records) plus a per-line '
+                                        'singing_prob and possible_singing to the JSONL, and to stderr. '
                                         'Off by default.')
     parser_transcribe.add_argument('--singing-threshold', type=speech_threshold_arg, default=DEFAULT_SINGING_THRESHOLD,
-                                   help='Singing probability 0.0-1.0 at which --flag-singing marks a segment '
+                                   help='Singing probability 0.0-1.0 at which --flag-singing starts a singing range '
                                         f'(default: {DEFAULT_SINGING_THRESHOLD})')
+    parser_transcribe.add_argument('--singing-hold-threshold', type=speech_threshold_arg,
+                                   default=DEFAULT_SINGING_HOLD_THRESHOLD,
+                                   help='Singing probability 0.0-1.0 a singing range needs to stay open; '
+                                        'at most --singing-threshold '
+                                        f'(default: {DEFAULT_SINGING_HOLD_THRESHOLD})')
 
     # SPLIT subcommand
     parser_split = subparsers.add_parser('split', help='Split audio by VAD into Opus segments')
@@ -940,6 +1059,9 @@ def main():
                     )
                 if args.device is not None and args.backend == 'moonshine':
                     parser.error('--device is not supported by the moonshine backend')
+                if args.singing_hold_threshold > args.singing_threshold:
+                    parser.error(f'--singing-hold-threshold {args.singing_hold_threshold} is above '
+                                 f'--singing-threshold {args.singing_threshold}')
 
                 if args.threads is not None:
                     num_threads = args.threads
@@ -975,6 +1097,7 @@ def main():
                             clip_repetitions=args.clip_repetitions,
                             singing_detector=singing_detector,
                             singing_threshold=args.singing_threshold,
+                            singing_hold_threshold=args.singing_hold_threshold,
                         )
                     except KeyboardInterrupt:
                         logger.info("Stopped by Ctrl-C")
@@ -1013,6 +1136,7 @@ def main():
                             clip_repetitions=args.clip_repetitions,
                             singing_detector=singing_detector,
                             singing_threshold=args.singing_threshold,
+                            singing_hold_threshold=args.singing_hold_threshold,
                         )
 
                         if args.output:

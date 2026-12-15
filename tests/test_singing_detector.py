@@ -12,9 +12,10 @@ from vad_transcribe_py.singing_detector import (
     SAMPLE_RATE,
     SINGING_LABELS,
     SPEECH_LABEL,
+    WINDOW_SECONDS,
     SingingDetector,
-    SingingScore,
-    split_windows,
+    SingingTimeline,
+    plan_windows,
 )
 
 
@@ -22,27 +23,31 @@ def _seconds(n: float) -> np.ndarray:
     return np.zeros(int(n * SAMPLE_RATE), dtype=np.float32)
 
 
-class TestSplitWindows:
-    def test_short_audio_is_one_window(self):
-        windows = split_windows(_seconds(4))
-        assert len(windows) == 1
-        assert len(windows[0]) == 4 * SAMPLE_RATE
+SR = SAMPLE_RATE
 
-    def test_exactly_one_window(self):
-        assert len(split_windows(_seconds(10))) == 1
 
-    def test_long_audio_overlaps_and_covers_end(self):
-        audio = np.arange(int(23 * SAMPLE_RATE), dtype=np.float32)
-        windows = split_windows(audio)
-        # starts at 0, 5, 10 s, plus one aligned to the end (13 s)
-        assert len(windows) == 4
-        assert all(len(w) == 10 * SAMPLE_RATE for w in windows)
-        assert windows[-1][-1] == audio[-1]
+class TestPlanWindows:
+    def test_short_segment_without_context_is_one_window(self):
+        edges, starts = plan_windows(4 * SR, 0, 4 * SR)
+        assert edges.tolist() == [0, 2 * SR, 4 * SR]  # two spans of at most 2.5 s
+        assert starts == [0, 0]
 
-    def test_short_tail_is_dropped(self):
-        # 21 s: windows at 0, 5, 10 end at 20 s; the 1 s tail is under the minimum
-        windows = split_windows(_seconds(21))
-        assert len(windows) == 3
+    def test_spans_equal_and_at_most_hop(self):
+        edges, _ = plan_windows(60 * SR, 0, 11 * SR)
+        assert len(edges) == 6  # 11 s -> 5 spans of 2.2 s
+        assert np.diff(edges) == pytest.approx([2.2 * SR] * 5)
+
+    def test_windows_centred_on_spans_with_context(self):
+        # 5 s segment at 10-15 s of a 30 s signal: spans 10-12.5 and 12.5-15 s
+        edges, starts = plan_windows(30 * SR, 10 * SR, 15 * SR)
+        assert edges.tolist() == [10 * SR, 12.5 * SR, 15 * SR]
+        assert starts == [round(6.25 * SR), round(8.75 * SR)]
+
+    def test_windows_moved_inside_the_signal(self):
+        # segment at the very start and end of a 15 s signal
+        _, starts = plan_windows(15 * SR, 0, 15 * SR)
+        assert min(starts) == 0
+        assert max(starts) == 5 * SR
 
 
 class _FakeDetector(SingingDetector):
@@ -50,86 +55,128 @@ class _FakeDetector(SingingDetector):
 
     def __init__(self, window_rows: list[dict[str, float]]):
         names = [*SINGING_LABELS, MUSIC_LABEL, SPEECH_LABEL, "Rain"]
-        self.labels = dict(enumerate(names))
-        label2id = {label: i for i, label in self.labels.items()}
+        label2id = {label: i for i, label in enumerate(names)}
         self.singing_ids = [label2id[label] for label in SINGING_LABELS]
         self.music_id = label2id[MUSIC_LABEL]
         self.speech_id = label2id[SPEECH_LABEL]
-        self.top_k = 3
         self._probs = np.zeros((len(window_rows), len(names)), dtype=np.float32)
         for row, scores in enumerate(window_rows):
             for name, p in scores.items():
                 self._probs[row, label2id[name]] = p
 
-    def window_probs(self, audio):
+    def window_probs(self, windows):
+        assert len(windows) == len(self._probs), f"{len(windows)} windows, {len(self._probs)} canned rows"
         return self._probs
 
 
-class TestSingingScore:
+def _timeline(edges: list[float], scores: list[float]) -> SingingTimeline:
+    return SingingTimeline(edges=np.array(edges, dtype=np.float64), scores=np.array(scores, dtype=np.float32))
+
+
+class TestWindowScores:
     def test_music_without_speech_is_singing(self):
-        score = _FakeDetector([{MUSIC_LABEL: 0.95, SPEECH_LABEL: 0.01, "Singing": 0.07}]).score(_seconds(5))
-        assert score.singing_prob == pytest.approx(0.95 * 0.99, abs=1e-3)
-        assert score.singing_class_prob == pytest.approx(0.07, abs=1e-3)
-        assert score.is_singing()
+        tl = _FakeDetector([{MUSIC_LABEL: 0.95, SPEECH_LABEL: 0.01, "Singing": 0.07}]).timeline(_seconds(5), 30.0)
+        assert tl.scores.tolist() == pytest.approx([0.95 * 0.99] * 2, abs=1e-3)
+        assert tl.edges.tolist() == [30.0, 32.5, 35.0]
 
     def test_speech_over_music_is_not_singing(self):
-        score = _FakeDetector([{MUSIC_LABEL: 0.74, SPEECH_LABEL: 0.76}]).score(_seconds(5))
-        assert score.singing_prob == pytest.approx(0.74 * 0.24, abs=1e-3)
-        assert not score.is_singing()
+        tl = _FakeDetector([{MUSIC_LABEL: 0.74, SPEECH_LABEL: 0.76}]).timeline(_seconds(2))
+        assert tl.scores.tolist() == pytest.approx([0.74 * 0.24], abs=1e-3)
 
     def test_singing_class_alone_can_flag(self):
-        score = _FakeDetector([{"Female singing": 0.8, MUSIC_LABEL: 0.2, SPEECH_LABEL: 0.5}]).score(_seconds(5))
-        assert score.singing_prob == pytest.approx(0.8, abs=1e-3)
+        tl = _FakeDetector([{"Female singing": 0.8, MUSIC_LABEL: 0.2, SPEECH_LABEL: 0.5}]).timeline(_seconds(2))
+        assert tl.scores.tolist() == pytest.approx([0.8], abs=1e-3)
 
-    def test_mean_over_windows_and_max(self):
+    def test_shared_windows_scored_once(self):
+        # 15 s, no context: 6 spans, windows at 0, 0, 1.25, 3.75, 5, 5 s -> 4 distinct windows
         rows = [
+            {MUSIC_LABEL: 0.0, SPEECH_LABEL: 0.9},
+            {MUSIC_LABEL: 0.2, SPEECH_LABEL: 0.0},
+            {MUSIC_LABEL: 0.5, SPEECH_LABEL: 0.0},
             {MUSIC_LABEL: 0.9, SPEECH_LABEL: 0.0},
-            {MUSIC_LABEL: 0.0, SPEECH_LABEL: 0.9},
-            {MUSIC_LABEL: 0.0, SPEECH_LABEL: 0.9},
         ]
-        score = _FakeDetector(rows).score(_seconds(20))
-        assert score.singing_prob == pytest.approx(0.3, abs=1e-3)
-        assert score.singing_prob_max == pytest.approx(0.9, abs=1e-3)
-        assert not score.is_singing()
+        tl = _FakeDetector(rows).timeline(_seconds(15), 60.0)
+        assert tl.scores.tolist() == pytest.approx([0.0, 0.0, 0.2, 0.5, 0.9, 0.9], abs=1e-3)
+        assert tl.edges.tolist() == pytest.approx([60.0 + 2.5 * i for i in range(7)])
 
-    def test_top_labels_sorted(self):
-        score = _FakeDetector([{MUSIC_LABEL: 0.9, "Rain": 0.5, SPEECH_LABEL: 0.1}]).score(_seconds(5))
-        assert [name for name, _ in score.top_labels] == [MUSIC_LABEL, "Rain", SPEECH_LABEL]
+    def test_context_extends_the_signal_not_the_spans(self):
+        captured = []
+
+        class Recording(_FakeDetector):
+            def window_probs(self, windows):
+                captured.extend(len(w) for w in windows)
+                return np.zeros((len(windows), len(self._probs[0])), dtype=np.float32)
+
+        tl = Recording([{}]).timeline(_seconds(2), 100.0, before=_seconds(5), after=_seconds(5))
+        assert tl.edges.tolist() == [100.0, 102.0]
+        assert captured == [int(WINDOW_SECONDS * SAMPLE_RATE)]  # a full window of real audio
+
+
+class TestTimelineMeanProb:
+    def test_weighted_by_overlap(self):
+        tl = _timeline([0.0, 4.0, 10.0], [1.0, 0.0])
+        assert tl.mean_prob(0.0, 10.0) == pytest.approx(0.4)
+        assert tl.mean_prob(2.0, 6.0) == pytest.approx(0.5)
+        assert tl.mean_prob(5.0, 9.0) == 0.0
+
+    def test_clipped_to_segment(self):
+        tl = _timeline([10.0, 12.0, 14.0], [0.2, 0.8])
+        assert tl.mean_prob(0.0, 100.0) == pytest.approx(0.5)
+
+    def test_empty_interval_uses_nearest_span(self):
+        tl = _timeline([10.0, 12.0, 14.0], [0.2, 0.8])
+        assert tl.mean_prob(13.0, 13.0) == pytest.approx(0.8)
+        assert tl.mean_prob(20.0, 21.0) == pytest.approx(0.8)
+        assert tl.mean_prob(0.0, 1.0) == pytest.approx(0.2)
+
+
+class TestTimelineSingingFraction:
+    def test_share_inside_ranges(self):
+        tl = _timeline([0.0, 4.0, 10.0], [0.9, 0.1])
+        tl.singing = np.array([True, False])
+        assert tl.singing_fraction(0.0, 10.0) == pytest.approx(0.4)
+        assert tl.singing_fraction(0.0, 4.0) == 1.0
+
+    def test_needs_ranges_decided(self):
+        with pytest.raises(AssertionError):
+            _timeline([0.0, 1.0], [0.9]).singing_fraction(0.0, 1.0)
 
 
 class TestJsonlSingingFields:
-    def _write(self, **kwargs) -> dict:
+    def _write(self, start=0.0, end=1.0, **kwargs) -> dict:
         from vad_transcribe_py.audio_transcriber import TranscribedSegment
         from vad_transcribe_py.cli import write_jsonl_segment
 
         buf = io.StringIO()
-        write_jsonl_segment(TranscribedSegment(text="hi", start=0.0, end=1.0), buf, **kwargs)
+        write_jsonl_segment(TranscribedSegment(text="hi", start=start, end=end), buf, **kwargs)
         return json.loads(buf.getvalue())
 
-    def test_null_without_score(self):
+    def test_null_without_timeline(self):
         record = self._write()
         assert record["singing_prob"] is None
         assert record["possible_singing"] is None
 
-    def test_flagged(self):
-        score = SingingScore(singing_prob=0.93456, singing_prob_max=0.95, singing_class_prob=0.1,
-                             music_prob=0.94, speech_prob=0.01)
-        record = self._write(singing=score)
-        assert record["singing_prob"] == 0.93456
+    def test_scored_over_the_line_span(self):
+        tl = _timeline([0.0, 5.0, 10.0], [0.1, 0.93456])
+        tl.singing = np.array([False, True])
+        record = self._write(start=5.0, end=10.0, singing=tl)
+        assert record["singing_prob"] == pytest.approx(0.93456)
+        assert record["possible_singing"] is True
+        assert self._write(start=0.0, end=5.0, singing=tl)["possible_singing"] is False
+
+    def test_flag_follows_ranges_not_score(self):
+        # a held span below the start threshold still counts as singing
+        tl = _timeline([0.0, 1.0], [0.42])
+        tl.singing = np.array([True])
+        record = self._write(singing=tl)
+        assert record["singing_prob"] == pytest.approx(0.42)
         assert record["possible_singing"] is True
 
-    def test_prob_not_rounded_against_flag(self):
-        score = SingingScore(singing_prob=0.4999, singing_prob_max=0.4999, singing_class_prob=0.1,
-                             music_prob=0.5, speech_prob=0.0)
-        record = self._write(singing=score)
-        assert record["singing_prob"] == 0.4999
-        assert record["possible_singing"] is False
-
-    def test_threshold_applies(self):
-        score = SingingScore(singing_prob=0.4, singing_prob_max=0.4, singing_class_prob=0.1,
-                             music_prob=0.5, speech_prob=0.2)
-        assert self._write(singing=score)["possible_singing"] is (0.4 >= DEFAULT_SINGING_THRESHOLD)
-        assert self._write(singing=score, singing_threshold=0.3)["possible_singing"] is True
+    def test_most_of_the_line_must_be_singing(self):
+        tl = _timeline([0.0, 4.0, 10.0], [0.9, 0.1])
+        tl.singing = np.array([True, False])
+        assert self._write(start=0.0, end=10.0, singing=tl)["possible_singing"] is False
+        assert self._write(start=0.0, end=6.0, singing=tl)["possible_singing"] is True
 
 
 class TestFlagSingingArg:
@@ -164,31 +211,15 @@ class TestFlagSingingArg:
         assert kwargs["singing_threshold"] == DEFAULT_SINGING_THRESHOLD
 
     def test_flag_builds_detector(self, monkeypatch):
-        kwargs, stub_cls = self._run_main(monkeypatch, ["--flag-singing", "--singing-threshold", "0.7"])
+        kwargs, stub_cls = self._run_main(
+            monkeypatch, ["--flag-singing", "--singing-threshold", "0.7", "--singing-hold-threshold", "0.6"])
         assert isinstance(kwargs["singing_detector"], stub_cls)
         assert kwargs["singing_threshold"] == 0.7
+        assert kwargs["singing_hold_threshold"] == 0.6
 
-
-class TestSingingRanges:
-    def test_merges_consecutive_flagged_segments(self):
-        from vad_transcribe_py.cli import singing_ranges
-
-        flags = [
-            (0.0, 5.0, False),
-            (27.8, 32.8, True),
-            (33.0, 66.0, False),
-            (500.0, 505.0, True),
-            (506.0, 511.0, True),
-            (551.0, 557.0, True),
-            (687.0, 719.0, False),
-        ]
-        assert singing_ranges(flags) == [(27.8, 32.8, 1), (500.0, 557.0, 3)]
-
-    def test_none_flagged(self):
-        from vad_transcribe_py.cli import singing_ranges
-
-        assert singing_ranges([(0.0, 5.0, False)]) == []
-        assert singing_ranges([]) == []
+    def test_hold_above_threshold_rejected(self, monkeypatch):
+        with pytest.raises(SystemExit):
+            self._run_main(monkeypatch, ["--flag-singing", "--singing-hold-threshold", "0.6"])
 
 
 class TestWindowBatching:
@@ -212,47 +243,190 @@ class TestWindowBatching:
         detector.model = model
         detector.device = "cpu"
 
-        audio = _seconds(5 * (2 * BATCH_WINDOWS + 3) + 5)  # more than two batches of windows
-        n_windows = len(split_windows(audio))
-        probs = detector.window_probs(audio)
+        n_windows = 2 * BATCH_WINDOWS + 3  # more than two batches of windows
+        probs = detector.window_probs([_seconds(10)] * n_windows)
 
         assert probs.shape == (n_windows, 3)
         assert max(batch_sizes) <= BATCH_WINDOWS
         assert sum(batch_sizes) == n_windows
 
 
-class TestSegmentStartSingingFields:
-    class _EmptyTranscriber:
-        def transcribe(self, audio, start_offset=0.0):
-            return []
+class _TimelineDetector:
+    """Returns canned timelines, one per call, in stream order; records the context it got."""
 
-    class _Detector:
-        def score(self, audio):
-            return SingingScore(singing_prob=0.9, singing_prob_max=0.9, singing_class_prob=0.1,
-                                music_prob=0.9, speech_prob=0.0)
+    def __init__(self, timelines: list[SingingTimeline]):
+        self._timelines = iter(timelines)
+        self.context: list[tuple[int, int]] = []
 
-    def test_flag_kept_when_backend_returns_no_text(self):
+    def timeline(self, audio, start=0.0, before=None, after=None):
+        self.context.append((len(before), len(after)))
+        return next(self._timelines)
+
+
+class _EmptyTranscriber:
+    def transcribe(self, audio, start_offset=0.0):
+        return []
+
+
+def _run_segments(timelines: list[SingingTimeline], **kwargs):
+    """Feed segments matching ``timelines`` through transcribe_vad_segment; return records and ranges."""
+    from vad_transcribe_py.cli import SingingTracker, transcribe_vad_segment
+    from vad_transcribe_py.vad_processor import AudioSegment
+
+    buf = io.StringIO()
+    tracker = SingingTracker(_TimelineDetector(timelines), buf, **kwargs)
+    for i, tl in enumerate(timelines):
+        segment = AudioSegment(start=tl.start, audio=_seconds(tl.end - tl.start), duration_seconds=tl.end - tl.start)
+        transcribe_vad_segment(segment, i, _EmptyTranscriber(), buf, singing=tracker)
+    ranges = tracker.finish()
+    records = [json.loads(line) for line in buf.getvalue().splitlines()]
+    return records, ranges
+
+
+def _events(records: list[dict]) -> list[tuple[str, int]]:
+    return [(r["type"], r["timestamp_ms"]) for r in records]
+
+
+def _spans(ranges) -> list[tuple[float, float]]:
+    return [(s, e) for s, e, _ in ranges]
+
+
+class TestSingingTracker:
+    def test_start_and_end_inside_one_segment(self):
+        records, ranges = _run_segments([_timeline([10.0, 15.0, 20.0, 25.0, 30.0], [0.1, 0.9, 0.8, 0.2])])
+        assert _events(records) == [
+            ("segment_start", 10000), ("singing_start", 15000), ("singing_end", 25000), ("segment_end", 30000),
+        ]
+        end = records[2]
+        assert end["start_ms"] == 15000
+        assert end["start_formatted"] == "00:00:15.000"
+        assert end["singing_prob"] == pytest.approx(0.85)
+        assert ranges == [(15.0, 25.0, pytest.approx(0.85))]
+
+    def test_hold_threshold_keeps_wavering_song_together(self):
+        tl = _timeline([0.0, 2.5, 5.0, 7.5, 10.0, 12.5], [0.6, 0.45, 0.42, 0.55, 0.3])
+        _, ranges = _run_segments([tl])
+        assert _spans(ranges) == [(0.0, 10.0)]
+
+    def test_hold_score_alone_does_not_start(self):
+        _, ranges = _run_segments([_timeline([0.0, 2.5, 5.0], [0.45, 0.45])])
+        assert ranges == []
+
+    def test_no_hold_when_equal_to_threshold(self):
+        tl = _timeline([0.0, 2.5, 5.0, 7.5], [0.6, 0.45, 0.6])
+        _, ranges = _run_segments([tl], threshold=0.5, hold_threshold=0.5)
+        assert _spans(ranges) == [(0.0, 2.5), (5.0, 7.5)]
+
+    def test_hold_above_threshold_rejected(self):
+        from vad_transcribe_py.cli import SingingTracker
+
+        with pytest.raises(ValueError):
+            SingingTracker(_TimelineDetector([]), io.StringIO(), threshold=0.5, hold_threshold=0.6)
+
+    def test_range_continues_across_segment_gap(self):
+        records, ranges = _run_segments([
+            _timeline([0.0, 5.0, 10.0], [0.1, 0.9]),
+            _timeline([12.0, 20.0], [0.45]),
+            _timeline([25.0, 30.0, 40.0], [0.8, 0.1]),
+        ])
+        assert _events(records) == [
+            ("segment_start", 0), ("singing_start", 5000), ("segment_end", 10000),
+            ("segment_start", 12000), ("segment_end", 20000),
+            ("segment_start", 25000), ("singing_end", 30000), ("segment_end", 40000),
+        ]
+        assert _spans(ranges) == [(5.0, 30.0)]
+
+    def test_end_at_segment_boundary_written_before_next_segment(self):
+        records, ranges = _run_segments([
+            _timeline([0.0, 5.0, 10.0], [0.1, 0.9]),
+            _timeline([30.0, 40.0], [0.2]),
+        ])
+        assert _events(records) == [
+            ("segment_start", 0), ("singing_start", 5000), ("segment_end", 10000),
+            ("singing_end", 10000), ("segment_start", 30000), ("segment_end", 40000),
+        ]
+        assert _spans(ranges) == [(5.0, 10.0)]
+
+    def test_open_range_closed_by_finish(self):
+        records, ranges = _run_segments([_timeline([0.0, 5.0, 10.0], [0.1, 0.9])])
+        assert _events(records)[-1] == ("singing_end", 10000)
+        assert _spans(ranges) == [(5.0, 10.0)]
+
+    def test_no_singing(self):
+        records, ranges = _run_segments([_timeline([0.0, 10.0], [0.2])])
+        assert _events(records) == [("segment_start", 0), ("segment_end", 10000)]
+        assert ranges == []
+
+    def test_threshold_applies(self):
+        _, ranges = _run_segments([_timeline([0.0, 10.0], [0.4])], threshold=0.3, hold_threshold=0.3)
+        assert _spans(ranges) == [(0.0, 10.0)]
+
+    def test_segment_start_has_no_singing_fields(self):
+        records, _ = _run_segments([_timeline([0.0, 10.0], [0.9])])
+        assert "singing_prob" not in records[0]
+
+    def test_without_tracker(self):
         from vad_transcribe_py.cli import transcribe_vad_segment
         from vad_transcribe_py.vad_processor import AudioSegment
 
-        segment = AudioSegment(start=10.0, audio=_seconds(5), duration_seconds=5.0)
         buf = io.StringIO()
-        flagged = transcribe_vad_segment(segment, 0, self._EmptyTranscriber(), buf,
-                                         singing_detector=self._Detector())
-        records = [json.loads(line) for line in buf.getvalue().splitlines()]
+        transcribe_vad_segment(AudioSegment(start=0.0, audio=_seconds(1), duration_seconds=1.0), 0, _EmptyTranscriber(), buf)
+        assert [json.loads(line)["type"] for line in buf.getvalue().splitlines()] == ["segment_start", "segment_end"]
 
-        assert flagged is True
-        assert [r["type"] for r in records] == ["segment_start", "segment_end"]
-        assert records[0]["singing_prob"] == 0.9
-        assert records[0]["possible_singing"] is True
-        assert "singing_prob" not in records[1]
 
-    def test_null_without_detector(self):
-        from vad_transcribe_py.cli import transcribe_vad_segment
+class TestSingingContext:
+    def _tracker(self):
+        from vad_transcribe_py.cli import SingingTracker
+
+        detector = _TimelineDetector([_timeline([0.0, 1.0], [0.0])] * 10)
+        return SingingTracker(detector, io.StringIO()), detector
+
+    def _feed(self, tracker, seconds: float, chunk: float = 0.5):
+        for i in range(int(seconds / chunk)):
+            tracker.feed(_seconds(chunk), i * chunk)
+
+    def test_half_a_window_each_side(self):
         from vad_transcribe_py.vad_processor import AudioSegment
 
-        buf = io.StringIO()
-        transcribe_vad_segment(AudioSegment(start=0.0, audio=_seconds(1), duration_seconds=1.0), 0, self._EmptyTranscriber(), buf)
-        start = json.loads(buf.getvalue().splitlines()[0])
-        assert start["singing_prob"] is None
-        assert start["possible_singing"] is None
+        tracker, detector = self._tracker()
+        self._feed(tracker, 30.0)
+        tracker.score(AudioSegment(start=10.0, audio=_seconds(4), duration_seconds=4.0))
+        assert detector.context == [(5 * SAMPLE_RATE, 5 * SAMPLE_RATE)]
+
+    def test_limited_to_audio_received(self):
+        from vad_transcribe_py.vad_processor import AudioSegment
+
+        tracker, detector = self._tracker()
+        self._feed(tracker, 16.0)  # 2 s after the segment so far
+        tracker.score(AudioSegment(start=3.0, audio=_seconds(11), duration_seconds=11.0))
+        assert detector.context == [(3 * SAMPLE_RATE, 2 * SAMPLE_RATE)]
+
+    def test_no_trailing_context_once_its_audio_is_gone(self):
+        from vad_transcribe_py.vad_processor import AudioSegment
+
+        # buffer holds 70-100 s; a segment cut back to end at 68 s must not get 70-73 s glued on
+        tracker, detector = self._tracker()
+        self._feed(tracker, 100.0)
+        tracker.score(AudioSegment(start=40.0, audio=_seconds(28), duration_seconds=28.0))
+        assert detector.context == [(0, 0)]
+
+    def test_trailing_context_survives_float_drift(self):
+        from vad_transcribe_py.vad_processor import AudioSegment
+
+        # the buffer starts exactly where the segment ends, up to float error
+        # from accumulated timestamps
+        tracker, detector = self._tracker()
+        self._feed(tracker, 100.0)
+        buffer_start = tracker._buffer_end - tracker._buffered / SAMPLE_RATE
+        end = buffer_start - 1e-11
+        tracker.score(AudioSegment(start=end - 20.0, audio=_seconds(20), duration_seconds=20.0))
+        assert detector.context == [(0, 5 * SAMPLE_RATE)]
+
+    def test_buffer_keeps_only_recent_audio(self):
+        from vad_transcribe_py.vad_processor import AudioSegment
+
+        tracker, detector = self._tracker()
+        self._feed(tracker, 100.0)
+        assert tracker._buffered <= (tracker.CONTEXT_SECONDS + 0.5) * SAMPLE_RATE
+        tracker.score(AudioSegment(start=10.0, audio=_seconds(4), duration_seconds=4.0))
+        assert detector.context == [(0, 0)]  # long gone from the buffer
