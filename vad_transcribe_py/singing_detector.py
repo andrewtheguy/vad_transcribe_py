@@ -150,19 +150,26 @@ class SingingDetector:
         self.music_id = label2id[MUSIC_LABEL]
         self.speech_id = label2id[SPEECH_LABEL]
 
-    @torch.inference_mode()
     def window_probs(self, audio: npt.NDArray[np.float32]) -> npt.NDArray[np.float32]:
         """Return per-window sigmoid scores, shape ``(n_windows, n_classes)``."""
         windows = split_windows(audio)
-        batches = []
-        for i in range(0, len(windows), BATCH_WINDOWS):
-            inputs = self.feature_extractor(
-                windows[i:i + BATCH_WINDOWS], sampling_rate=SAMPLE_RATE, return_tensors="pt",
-            )
-            input_values = inputs["input_values"].to(self.device)
-            logits = self.model(input_values=input_values).logits
-            batches.append(torch.sigmoid(logits.float()).cpu().numpy())
-        return np.concatenate(batches, axis=0)
+        probs = np.concatenate(
+            [self._batch_probs(windows[i:i + BATCH_WINDOWS]) for i in range(0, len(windows), BATCH_WINDOWS)],
+            axis=0,
+        )
+        if self.device == "mps":
+            # The MPS allocator keeps freed buffers cached for reuse and never
+            # gives them back on its own. In the same process as an MLX ASR
+            # backend, which has its own Metal cache, that held memory adds up.
+            torch.mps.empty_cache()
+        return probs
+
+    @torch.inference_mode()
+    def _batch_probs(self, windows: list[npt.NDArray[np.float32]]) -> npt.NDArray[np.float32]:
+        """Sigmoid scores for one batch of windows; its device tensors are freed on return."""
+        inputs = self.feature_extractor(windows, sampling_rate=SAMPLE_RATE, return_tensors="pt")
+        logits = self.model(input_values=inputs["input_values"].to(self.device)).logits
+        return torch.sigmoid(logits.float()).cpu().numpy()
 
     def score(self, audio: npt.NDArray[np.float32]) -> SingingScore:
         """Score 16 kHz mono float32 audio."""
