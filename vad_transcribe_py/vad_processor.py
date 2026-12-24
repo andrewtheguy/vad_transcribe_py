@@ -54,6 +54,14 @@ QWEN_ASR_SOFT_LIMIT_SECONDS = 30
 GLM_ASR_HARD_LIMIT_SECONDS = 60
 GLM_ASR_SOFT_LIMIT_SECONDS = 30
 
+# Cohere Transcribe backend limits.
+# The model takes up to 30s in one pass. Its processor splits anything longer
+# at the quietest point of the last 5s, which can fall inside a sentence (the
+# model then closes it with a period), so VAD keeps segments within one pass
+# and cuts at the longest pause instead.
+COHERE_TRANSCRIBE_HARD_LIMIT_SECONDS = 30
+COHERE_TRANSCRIBE_SOFT_LIMIT_SECONDS = 6.0
+
 # Nemotron ASR backend limits.
 # The backend decodes long segments in Whisper-style seek windows that always
 # end at a sentence boundary, so VAD only needs to drop long silences. The hard
