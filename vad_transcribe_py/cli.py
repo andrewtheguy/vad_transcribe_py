@@ -51,7 +51,7 @@ logger = logging.getLogger(__name__)
 
 TRANSCRIBE_BACKENDS = (
     'whisper', 'moonshine', 'qwen-asr-rs', 'qwen-asr-mlx',
-    'glm-asr', 'glm-asr-mlx', 'nemotron-asr', 'nvidia-whisper',
+    'glm-asr', 'glm-asr-mlx', 'nemotron-asr', 'cohere-transcribe', 'nvidia-whisper',
 )
 
 
@@ -969,16 +969,19 @@ def main():
                                    help='Output path for JSONL transcript (default: stdout)')
     parser_transcribe.add_argument('--language', type=str, default=None,
                                    help='Language code for transcription '
-                                        '(required for moonshine, optional for others)')
+                                        '(required for moonshine, optional for others). '
+                                        'cohere-transcribe has no Cantonese and rejects yue.')
     parser_transcribe.add_argument('--model', type=str, default=None,
                                    help='Model name (default: large-v3-turbo for whisper, '
                                         'zai-org/GLM-ASR-Nano-2512 for glm-asr, '
                                         'mlx-community/Qwen3-ASR-0.6B-bf16 for qwen-asr-mlx, '
                                         'mlx-community/GLM-ASR-Nano-2512-8bit for glm-asr-mlx, '
                                         'nvidia/nemotron-3.5-asr-streaming-0.6b for nemotron-asr, '
+                                        'CohereLabs/cohere-transcribe-2.0 for cohere-transcribe, '
                                         'auto-selected for moonshine, '
                                         'ignored for nvidia-whisper). '
-                                        'Local directory paths are accepted by whisper, qwen-asr-rs, glm-asr, and nemotron-asr. '
+                                        'Local directory paths are accepted by whisper, qwen-asr-rs, glm-asr, nemotron-asr, '
+                                        'and cohere-transcribe. '
                                         'GGUF files are accepted only by qwen-asr-rs.')
     parser_transcribe.add_argument('--backend', type=str,
                                    choices=TRANSCRIBE_BACKENDS,
@@ -1002,10 +1005,13 @@ def main():
                                         'for consistency.')
     parser_transcribe.add_argument('--no-sub-timestamps', action='store_true',
                                    help='Disable sub-sentence timestamp splitting '
-                                        '(whisper and nemotron-asr backends). Returns one segment per '
+                                        '(whisper, nemotron-asr, and cohere-transcribe backends). Returns one segment per '
                                         'VAD segment instead of multiple timestamped chunks.')
+    parser_transcribe.add_argument('--transcript-mode', type=str, choices=['verbatim', 'clean'], default=None,
+                                   help='Transcript style for the cohere-transcribe backend: verbatim (default) '
+                                        'keeps fillers and repeated words, clean leaves them out.')
     parser_transcribe.add_argument('--device', type=str, default=None,
-                                   help='Device for whisper, qwen-asr-rs, glm-asr, and nemotron-asr backends: '
+                                   help='Device for whisper, qwen-asr-rs, glm-asr, nemotron-asr, and cohere-transcribe backends: '
                                         'cpu, metal/mps, or cuda '
                                         '(default: auto-detect cuda > mps > cpu). '
                                         'The qwen-asr-mlx and glm-asr-mlx backends always use Metal and ignore this flag. '
@@ -1069,6 +1075,8 @@ def main():
                     )
                 if args.device is not None and args.backend == 'moonshine':
                     parser.error('--device is not supported by the moonshine backend')
+                if args.transcript_mode is not None and args.backend != 'cohere-transcribe':
+                    parser.error('--transcript-mode is only supported by the cohere-transcribe backend')
                 if args.singing_hold_threshold > args.singing_threshold:
                     parser.error(f'--singing-hold-threshold {args.singing_hold_threshold} is above '
                                  f'--singing-threshold {args.singing_threshold}')
@@ -1096,6 +1104,7 @@ def main():
                         condition=False if args.no_condition else None,
                         sub_timestamps=not args.no_sub_timestamps,
                         device=args.device,
+                        transcript_mode=args.transcript_mode,
                     )
                     try:
                         segment_count = stream_transcribe_stdin_with_vad(
@@ -1125,6 +1134,7 @@ def main():
                         condition=False if args.no_condition else None,
                         sub_timestamps=not args.no_sub_timestamps,
                         device=args.device,
+                        transcript_mode=args.transcript_mode,
                     )
 
                     # Determine output destination

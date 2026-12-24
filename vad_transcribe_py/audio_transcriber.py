@@ -214,8 +214,12 @@ def create_transcriber(
     condition: bool | None = None,
     sub_timestamps: bool = True,
     device: str | None = None,
+    transcript_mode: str | None = None,
 ) -> AudioTranscriber:
     """Factory function to create a transcriber backend instance."""
+    if transcript_mode is not None and backend != 'cohere-transcribe':
+        raise ValueError(f"transcript_mode is not supported by the {backend} backend")
+
     if backend == 'whisper':
         from vad_transcribe_py.backends.whisper import WHISPER_DEFAULT_MODEL, WhisperBackend
 
@@ -312,6 +316,31 @@ def create_transcriber(
             num_threads=num_threads,
             device=device,
             sub_timestamps=sub_timestamps,
+        )
+    elif backend == 'cohere-transcribe':
+        from vad_transcribe_py.backends.cohere_transcribe import (
+            COHERE_TRANSCRIBE_DEFAULT_MODEL,
+            COHERE_TRANSCRIBE_MODES,
+            CohereTranscribeBackend,
+        )
+
+        if condition is True:
+            raise ValueError("condition=True is not supported by the cohere-transcribe backend")
+        mode = next((m for m in COHERE_TRANSCRIBE_MODES if m == (transcript_mode or 'verbatim')), None)
+        if mode is None:
+            raise ValueError(
+                f"Unsupported transcript mode '{transcript_mode}'. "
+                f"Available: {', '.join(COHERE_TRANSCRIBE_MODES)}"
+            )
+
+        return CohereTranscribeBackend(
+            language=language,
+            model=model if model is not None else COHERE_TRANSCRIBE_DEFAULT_MODEL,
+            chinese_conversion=chinese_conversion,
+            num_threads=num_threads,
+            device=device,
+            sub_timestamps=sub_timestamps,
+            transcript_mode=mode,
         )
     elif backend == 'nvidia-whisper':
         from vad_transcribe_py.backends.nvidia_whisper import NvidiaWhisperBackend
