@@ -27,8 +27,9 @@ into spans of at most ``HOP_SECONDS``, and each span is scored by the 10 s of
 stream audio centred on it: the segment plus the audio around it, as far as
 the caller can supply (``timeline``'s ``context``). A short segment then gets
 the song around it rather than padding. Where the score crosses the threshold
-lands within about a span of the real boundary. The caller turns the span
-scores into singing ranges.
+is only good to a few seconds, as a window also hears what comes after its span.
+The caller turns the span scores into singing ranges, and ``place_start`` moves
+a range's start to where the audio suggests it begins.
 """
 
 import logging
@@ -53,6 +54,19 @@ HOP_SECONDS = 2.5
 # Windows per classifier forward pass. Bounds memory on long VAD segments
 # (Nemotron allows 30 min segments, about 720 windows).
 BATCH_WINDOWS = 8
+
+# Placing a range's start. Span scores alone put it seconds off, because each
+# window also hears up to 5 s of what comes next.
+# A start this close to the start of its VAD segment is moved there.
+START_SEGMENT_SECONDS = 3.0
+# Otherwise it moves to the end of the longest pause this close to it.
+START_PAUSE_SECONDS = 5.0
+# A pause: at least this long, and this far below the median level of the audio
+# up to PAUSE_LEVEL_SECONDS either side of the start.
+PAUSE_MIN_SECONDS = 0.2
+PAUSE_DROP_DB = 14.0
+PAUSE_LEVEL_SECONDS = 12.0
+_PAUSE_FRAME_SECONDS = 0.05
 
 SINGING_LABELS = (
     "Singing",
@@ -83,8 +97,8 @@ class SingingTimeline:
     """Span boundaries in stream seconds, one more than ``scores``."""
     scores: npt.NDArray[np.float32]
     """Per-span ``max(top singing-class score, Music * (1 - Speech))``."""
-    singing: npt.NDArray[np.bool_] | None = None
-    """Per-span: inside a singing range. Set by the caller that decides the ranges."""
+    singing: npt.NDArray[np.float64] | None = None
+    """Per-span: share of it inside a singing range. Set by the caller that decides the ranges."""
 
     @property
     def start(self) -> float:
@@ -115,7 +129,7 @@ class SingingTimeline:
     def singing_fraction(self, start: float, end: float) -> float:
         """Share of ``[start, end]`` inside a singing range; needs ``singing`` set."""
         assert self.singing is not None, "singing ranges not decided yet"
-        return self._mean(self.singing.astype(np.float64), start, end)
+        return self._mean(self.singing, start, end)
 
 
 def _resolve_device(device: str | None) -> str:
@@ -156,6 +170,42 @@ def plan_windows(
     centres = (edges[:-1] + edges[1:]) / 2
     starts = np.clip(np.round(centres - window / 2), 0, n_samples - window).astype(int)
     return edges, [int(x) for x in starts]
+
+
+def place_start(audio: npt.NDArray[np.float32], start: float, earliest: float, latest: float) -> float:
+    """Move a singing range's rough start to where the singing likely begins.
+
+    ``audio`` is the VAD segment, and all times are seconds into it. A start
+    within ``START_SEGMENT_SECONDS`` of the segment's start moves there: speech
+    or singing began there after a silence. Any other moves to the end of the
+    longest pause within ``START_PAUSE_SECONDS`` (the nearest of equals), as
+    talk and a song or jingle after it usually have one between them. Without
+    a pause it stays.
+
+    The result is kept within ``[earliest, latest]``: after the range before it
+    (0 if the segment has none), and before the range is over.
+    """
+    if earliest <= 0 and start <= START_SEGMENT_SECONDS:
+        return 0.0
+    frame = int(_PAUSE_FRAME_SECONDS * SAMPLE_RATE)
+    first = max(0, int((start - PAUSE_LEVEL_SECONDS) * SAMPLE_RATE))
+    nearby = audio[first:int((start + PAUSE_LEVEL_SECONDS) * SAMPLE_RATE)]
+    n_frames = len(nearby) // frame
+    if n_frames == 0:
+        return start
+    rms = np.sqrt(np.square(nearby[:n_frames * frame], dtype=np.float64).reshape(n_frames, frame).mean(axis=1))
+    levels = 20 * np.log10(rms + 1e-6)
+    quiet = levels < np.median(levels) - PAUSE_DROP_DB
+    # Frame indices where a quiet run begins and ends.
+    changes = np.flatnonzero(np.diff(np.concatenate([[False], quiet, [False]]).astype(np.int8)))
+    pauses: list[tuple[int, float, float]] = []  # length, minus the distance, end
+    for begin, end in zip(changes[::2].tolist(), changes[1::2].tolist()):
+        at = (first + end * frame) / SAMPLE_RATE
+        distance = abs(at - start)
+        if ((end - begin) * frame >= PAUSE_MIN_SECONDS * SAMPLE_RATE
+                and distance <= START_PAUSE_SECONDS and earliest <= at <= latest):
+            pauses.append((end - begin, -distance, at))
+    return max(pauses)[2] if pauses else start
 
 
 class SingingDetector:

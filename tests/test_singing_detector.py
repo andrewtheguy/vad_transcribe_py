@@ -15,6 +15,7 @@ from vad_transcribe_py.singing_detector import (
     WINDOW_SECONDS,
     SingingDetector,
     SingingTimeline,
+    place_start,
     plan_windows,
 )
 
@@ -133,7 +134,7 @@ class TestTimelineMeanProb:
 class TestTimelineSingingFraction:
     def test_share_inside_ranges(self):
         tl = _timeline([0.0, 4.0, 10.0], [0.9, 0.1])
-        tl.singing = np.array([True, False])
+        tl.singing = np.array([1.0, 0.0])
         assert tl.singing_fraction(0.0, 10.0) == pytest.approx(0.4)
         assert tl.singing_fraction(0.0, 4.0) == 1.0
 
@@ -158,7 +159,7 @@ class TestJsonlSingingFields:
 
     def test_scored_over_the_line_span(self):
         tl = _timeline([0.0, 5.0, 10.0], [0.1, 0.93456])
-        tl.singing = np.array([False, True])
+        tl.singing = np.array([0.0, 1.0])
         record = self._write(start=5.0, end=10.0, singing=tl)
         assert record["singing_prob"] == pytest.approx(0.93456)
         assert record["possible_singing"] is True
@@ -167,14 +168,14 @@ class TestJsonlSingingFields:
     def test_flag_follows_ranges_not_score(self):
         # a held span below the start threshold still counts as singing
         tl = _timeline([0.0, 1.0], [0.42])
-        tl.singing = np.array([True])
+        tl.singing = np.array([1.0])
         record = self._write(singing=tl)
         assert record["singing_prob"] == pytest.approx(0.42)
         assert record["possible_singing"] is True
 
     def test_most_of_the_line_must_be_singing(self):
         tl = _timeline([0.0, 4.0, 10.0], [0.9, 0.1])
-        tl.singing = np.array([True, False])
+        tl.singing = np.array([1.0, 0.0])
         assert self._write(start=0.0, end=10.0, singing=tl)["possible_singing"] is False
         assert self._write(start=0.0, end=6.0, singing=tl)["possible_singing"] is True
 
@@ -268,15 +269,58 @@ class _EmptyTranscriber:
         return []
 
 
-def _run_segments(timelines: list[SingingTimeline], **kwargs):
-    """Feed segments matching ``timelines`` through transcribe_vad_segment; return records and ranges."""
+def _tone(seconds: float, *pauses: tuple[float, float]) -> np.ndarray:
+    """A steady tone, silent between each ``(begin, end)`` of ``pauses``."""
+    t = np.arange(int(seconds * SAMPLE_RATE)) / SAMPLE_RATE
+    audio = (0.3 * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
+    for begin, end in pauses:
+        audio[int(begin * SAMPLE_RATE):int(end * SAMPLE_RATE)] = 0.0
+    return audio
+
+
+class TestPlaceStart:
+    def test_near_the_segment_start_moves_there(self):
+        assert place_start(_tone(30, (4.0, 4.5)), 3.0, 0.0, 20.0) == 0.0
+
+    def test_not_past_the_range_before_it(self):
+        assert place_start(_tone(30), 2.5, 1.0, 20.0) == 2.5
+        assert place_start(_tone(30, (8.0, 8.5)), 10.0, 9.0, 20.0) == 10.0
+
+    def test_end_of_a_pause_before_or_after(self):
+        assert place_start(_tone(30, (7.0, 7.5)), 10.0, 0.0, 20.0) == pytest.approx(7.5, abs=0.05)
+        assert place_start(_tone(30, (12.0, 12.5)), 10.0, 0.0, 20.0) == pytest.approx(12.5, abs=0.05)
+
+    def test_longest_pause_wins_over_a_nearer_one(self):
+        audio = _tone(30, (7.0, 7.8), (9.5, 9.8))
+        assert place_start(audio, 10.0, 0.0, 20.0) == pytest.approx(7.8, abs=0.05)
+
+    def test_nearest_of_equally_long_pauses(self):
+        audio = _tone(30, (6.0, 6.5), (11.0, 11.5), (13.0, 13.5))
+        assert place_start(audio, 10.0, 0.0, 20.0) == pytest.approx(11.5, abs=0.05)
+
+    def test_stays_without_a_usable_pause(self):
+        assert place_start(_tone(30), 10.0, 0.0, 20.0) == 10.0
+        assert place_start(_tone(30, (9.0, 9.1)), 10.0, 0.0, 20.0) == 10.0  # too short
+        assert place_start(_tone(30, (15.5, 16.5)), 10.0, 0.0, 20.0) == 10.0  # too far
+        assert place_start(_seconds(30), 10.0, 0.0, 20.0) == 10.0  # nothing louder than the rest
+
+    def test_not_past_the_end_of_the_range(self):
+        assert place_start(_tone(30, (12.0, 12.5)), 10.0, 0.0, 12.0) == 10.0
+
+
+def _run_segments(timelines: list[SingingTimeline], audio: list[np.ndarray] | None = None, **kwargs):
+    """Feed segments matching ``timelines`` through transcribe_vad_segment; return records and ranges.
+
+    ``audio`` is each segment's audio, silence by default.
+    """
     from vad_transcribe_py.cli import SingingTracker, transcribe_vad_segment
     from vad_transcribe_py.vad_processor import AudioSegment
 
     buf = io.StringIO()
     tracker = SingingTracker(_TimelineDetector(timelines), buf, **kwargs)
     for i, tl in enumerate(timelines):
-        segment = AudioSegment(start=tl.start, audio=_seconds(tl.end - tl.start), duration_seconds=tl.end - tl.start)
+        samples = audio[i] if audio is not None else _seconds(tl.end - tl.start)
+        segment = AudioSegment(start=tl.start, audio=samples, duration_seconds=tl.end - tl.start)
         transcribe_vad_segment(segment, i, _EmptyTranscriber(), buf, singing=tracker)
     ranges = tracker.finish()
     records = [json.loads(line) for line in buf.getvalue().splitlines()]
@@ -313,13 +357,38 @@ class TestSingingTracker:
         assert ranges == []
 
     def test_start_moves_back_over_hold_scores(self):
-        tl = _timeline([0.0, 2.0, 4.0, 5.0, 10.0], [0.1, 0.4, 0.45, 0.6])
+        tl = _timeline([0.0, 4.0, 6.0, 7.0, 12.0], [0.1, 0.4, 0.45, 0.6])
         records, ranges = _run_segments([tl])
-        assert _events(records)[1] == ("singing_start", 2000)
-        assert records[-1]["start_ms"] == 2000
-        assert ranges == [(2.0, 10.0, pytest.approx((0.4 * 2 + 0.45 * 1 + 0.6 * 5) / 8))]
+        assert _events(records)[1] == ("singing_start", 4000)
+        assert records[-1]["start_ms"] == 4000
+        assert ranges == [(4.0, 12.0, pytest.approx((0.4 * 2 + 0.45 * 1 + 0.6 * 5) / 8))]
         assert tl.singing is not None
-        assert tl.singing.tolist() == [False, True, True, True]
+        assert tl.singing.tolist() == [0.0, 1.0, 1.0, 1.0]
+
+    def test_start_near_the_segment_start_moves_there(self):
+        tl = _timeline([20.0, 22.0, 30.0], [0.1, 0.6])
+        records, ranges = _run_segments([tl])
+        assert _events(records)[1] == ("singing_start", 20000)
+        assert ranges == [(20.0, 30.0, pytest.approx((0.1 * 2 + 0.6 * 8) / 10))]
+        assert tl.singing is not None
+        assert tl.singing.tolist() == [1.0, 1.0]
+
+    def test_start_moves_back_to_a_pause(self):
+        tl = _timeline([100.0, 104.0, 108.0, 116.0], [0.1, 0.2, 0.6])
+        records, ranges = _run_segments([tl], audio=[_tone(16, (5.0, 6.0))])
+        assert _events(records)[1][0] == "singing_start"
+        assert ranges == [(pytest.approx(106.0, abs=0.05), 116.0, pytest.approx((0.2 * 2 + 0.6 * 8) / 10, abs=0.01))]
+        assert tl.singing is not None
+        assert tl.singing.tolist() == pytest.approx([0.0, 0.5, 1.0], abs=0.02)
+
+    def test_start_moves_on_to_a_pause(self):
+        # the opening span and part of the next are still talk
+        tl = _timeline([100.0, 108.0, 110.0, 114.0, 118.0], [0.1, 0.5, 0.6, 0.8])
+        records, ranges = _run_segments([tl], audio=[_tone(18, (10.5, 11.0))])
+        assert _events(records)[1][0] == "singing_start"
+        assert ranges == [(pytest.approx(111.0, abs=0.05), 118.0, pytest.approx((0.6 * 3 + 0.8 * 4) / 7, abs=0.01))]
+        assert tl.singing is not None
+        assert tl.singing.tolist() == pytest.approx([0.0, 0.0, 0.75, 1.0], abs=0.02)
 
     def test_start_moves_back_only_to_the_last_low_score(self):
         tl = _timeline([0.0, 2.5, 5.0, 7.5, 10.0, 12.5], [0.6, 0.45, 0.3, 0.45, 0.6])
