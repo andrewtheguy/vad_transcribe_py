@@ -1666,7 +1666,7 @@ wheels = [
 
 [[package]]
 name = "vad-transcribe-py"
-version = "0.0.6"
+version = "0.0.7"
 source = { editable = "." }
 dependencies = [
     { name = "accelerate" },
