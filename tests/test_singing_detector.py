@@ -312,6 +312,31 @@ class TestSingingTracker:
         _, ranges = _run_segments([_timeline([0.0, 2.5, 5.0], [0.45, 0.45])])
         assert ranges == []
 
+    def test_start_moves_back_over_hold_scores(self):
+        tl = _timeline([0.0, 2.0, 4.0, 5.0, 10.0], [0.1, 0.4, 0.45, 0.6])
+        records, ranges = _run_segments([tl])
+        assert _events(records)[1] == ("singing_start", 2000)
+        assert records[-1]["start_ms"] == 2000
+        assert ranges == [(2.0, 10.0, pytest.approx((0.4 * 2 + 0.45 * 1 + 0.6 * 5) / 8))]
+        assert tl.singing is not None
+        assert tl.singing.tolist() == [False, True, True, True]
+
+    def test_start_moves_back_only_to_the_last_low_score(self):
+        tl = _timeline([0.0, 2.5, 5.0, 7.5, 10.0, 12.5], [0.6, 0.45, 0.3, 0.45, 0.6])
+        _, ranges = _run_segments([tl])
+        assert _spans(ranges) == [(0.0, 5.0), (7.5, 12.5)]
+
+    def test_start_does_not_move_into_an_earlier_segment(self):
+        records, ranges = _run_segments([
+            _timeline([0.0, 5.0], [0.45]),
+            _timeline([6.0, 8.0, 10.0], [0.45, 0.6]),
+        ])
+        assert _events(records) == [
+            ("segment_start", 0), ("segment_end", 5000),
+            ("segment_start", 6000), ("singing_start", 6000), ("segment_end", 10000), ("singing_end", 10000),
+        ]
+        assert _spans(ranges) == [(6.0, 10.0)]
+
     def test_no_hold_when_equal_to_threshold(self):
         tl = _timeline([0.0, 2.5, 5.0, 7.5], [0.6, 0.45, 0.6])
         _, ranges = _run_segments([tl], threshold=0.5, hold_threshold=0.5)

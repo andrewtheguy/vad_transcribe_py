@@ -383,7 +383,11 @@ class SingingTracker:
 
     A range opens at a span scoring at least ``threshold`` and stays open
     while spans score at least ``hold_threshold``, so a song whose score
-    wavers around the threshold stays one range. It also stays open across
+    wavers around the threshold stays one range. Its start is then moved back
+    over the spans before it that score at least ``hold_threshold`` too, so a
+    song that begins below the threshold is marked from where it begins. That
+    stops at the start of the segment, as the records of earlier ones are
+    already written. A range also stays open across
     the gap between VAD segments while the end of one and the start of the
     next both hold, so a song broken up by pauses or instrumental bars is one
     range. A range's ``singing_end`` is therefore written once the audio after
@@ -466,10 +470,16 @@ class SingingTracker:
             if self._open_start is None:
                 if score < self.threshold:
                     continue
-                self._open_start = lo
-                self._weighted = self._duration = 0.0
-                write_jsonl_boundary("singing_start", lo, self.output_file)
-                logger.info("[SINGING] Singing started at %s", format_timestamp(lo))
+                first = i
+                while first > 0 and timeline.scores[first - 1] >= self.hold_threshold:
+                    first -= 1
+                singing[first:i] = True
+                self._open_start = start = float(timeline.edges[first])
+                lengths = np.diff(timeline.edges[first:i + 1])
+                self._weighted = float((timeline.scores[first:i] * lengths).sum())
+                self._duration = lo - start
+                write_jsonl_boundary("singing_start", start, self.output_file)
+                logger.info("[SINGING] Singing started at %s", format_timestamp(start))
             elif score < self.hold_threshold:
                 self._close()
                 continue
