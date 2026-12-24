@@ -40,10 +40,13 @@ COHERE_TRANSCRIBE_MODES: tuple[TranscriptMode, ...] = get_args(TranscriptMode)
 COHERE_TRANSCRIBE_MAX_LINE_SECONDS = 30.0
 # Codes people use for Cantonese. The model would write Mandarin for them.
 _CANTONESE_CODES = ("yue", "zh-hk", "zh-yue")
-# ASCII marks close a sentence only before a space or the end of the text
-# ("3.5" stays whole); other scripts' marks close it unconditionally.
-_ASCII_SENTENCE_END = (".", "?", "!")
-_SCRIPT_SENTENCE_END = ("。", "？", "！", "؟", "۔")
+# These marks always close a sentence. The tokenizer writes the full-width
+# ？ and ！ of Chinese and Japanese as ASCII, with no space after them.
+_SENTENCE_END = ("?", "!", "。", "？", "！", "؟", "۔")
+# These close one only before a space or the end of the text: a period, so
+# "3.5" stays whole, and after a Greek word the Greek question mark, which is
+# written ";" (the tokenizer turns U+037E into it).
+_SPACED_SENTENCE_END = (".", ";")
 _CLOSING_MARKS = "\"'”’」』）)】》"
 
 
@@ -123,18 +126,29 @@ def timed_pieces(text: str, words: list[dict[str, Any]]) -> list[_TimedText]:
     return pieces
 
 
+def _is_greek(char: str) -> bool:
+    return "\u0370" <= char <= "\u03ff" or "\u1f00" <= char <= "\u1fff"
+
+
 def _ends_sentence(piece: str, following: str | None) -> bool:
     """Whether a sentence ends with ``piece``, given the piece after it (None at the end)."""
     stripped = piece.rstrip().rstrip(_CLOSING_MARKS)
-    if not stripped.endswith(_ASCII_SENTENCE_END + _SCRIPT_SENTENCE_END):
-        return False
-    if following is None or stripped.endswith(_SCRIPT_SENTENCE_END):
+    if stripped.endswith(_SENTENCE_END):
         return True
-    return piece != piece.rstrip() or following[:1].isspace()
+    if not stripped.endswith(_SPACED_SENTENCE_END):
+        return False
+    if stripped.endswith(";") and not any(_is_greek(char) for char in stripped):
+        return False
+    return following is None or piece != piece.rstrip() or following[:1].isspace()
 
 
 def split_sentences(pieces: list[_TimedText]) -> list[list[_TimedText]]:
-    """Group pieces into sentences ending at terminal punctuation."""
+    """Group pieces into sentences ending at terminal punctuation.
+
+    Known limit: an untimed mark that opens the next sentence (「, «, a dialogue
+    dash) sits at the end of the piece before it and hides that sentence's end,
+    so the two sentences stay on one line.
+    """
     sentences: list[list[_TimedText]] = []
     current: list[_TimedText] = []
     for idx, piece in enumerate(pieces):

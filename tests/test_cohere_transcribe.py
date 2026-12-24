@@ -155,6 +155,33 @@ def test_split_sentences_chinese_tokens():
     assert [(s[0].start, s[-1].end) for s in sentences] == [(0.0, 1.9), (2.4, 3.4)]
 
 
+def _sentence_texts(text: str, words: list[dict]) -> list[str]:
+    return ["".join(p.text for p in s).strip() for s in split_sentences(timed_pieces(text, words))]
+
+
+@pytest.mark.parametrize(("text", "words", "expected"), [
+    # The tokenizer writes ！ and ？ as ASCII, and Chinese and Japanese put no space after them.
+    ("你好!再见。", [("你", 0.0, 0.2), ("好", 0.2, 0.5), ("再", 0.9, 1.1), ("见", 1.1, 1.4)], ["你好!", "再见。"]),
+    ("本当?はい。", [("本当", 0.0, 0.5), ("はい", 0.9, 1.3)], ["本当?", "はい。"]),
+    ("走吧!」他说。", [("走", 0.0, 0.2), ("吧", 0.2, 0.5), ("他", 0.9, 1.1), ("说", 1.1, 1.4)], ["走吧!」", "他说。"]),
+    # A period between digits is still not an end.
+    ("花了3.5元!好。", [("花了", 0.0, 0.3), ("3", 0.3, 0.5), ("5", 0.5, 0.7), ("元", 0.7, 0.9), ("好", 1.2, 1.5)],
+     ["花了3.5元!", "好。"]),
+])
+def test_split_sentences_on_normalized_cjk_marks(text, words, expected):
+    assert _sentence_texts(text, _words(*words)) == expected
+
+
+def test_split_sentences_on_greek_question_mark():
+    words = _words(("Τι", 0.0, 0.2), ("κάνεις;", 0.2, 0.8), ("Καλά.", 1.2, 1.7))
+    assert _sentence_texts("Τι κάνεις; Καλά.", words) == ["Τι κάνεις;", "Καλά."]
+
+
+def test_semicolon_is_not_an_end_outside_greek():
+    words = _words(("Wait;", 0.0, 0.4), ("stop.", 0.6, 1.0), ("Go.", 1.5, 1.8))
+    assert _sentence_texts("Wait; stop. Go.", words) == ["Wait; stop.", "Go."]
+
+
 def test_split_long_line_at_longest_middle_pause():
     words = _words(*((f"w{i}", float(i), i + 0.5) for i in range(10)))
     words[6]["timestamp"] = (6.4, 6.9)  # the longest pause sits before w6
