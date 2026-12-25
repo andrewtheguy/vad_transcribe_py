@@ -42,6 +42,7 @@ from vad_transcribe_py.singing_detector import (
     DEFAULT_SINGING_MODEL,
     DEFAULT_SINGING_THRESHOLD,
     WINDOW_SECONDS,
+    place_start,
 )
 
 if TYPE_CHECKING:
@@ -387,10 +388,11 @@ class SingingTracker:
     over the spans before it that score at least ``hold_threshold`` too, so a
     song that begins below the threshold is marked from where it begins. That
     stops at the start of the segment, as the records of earlier ones are
-    already written. A range also stays open across
-    the gap between VAD segments while the end of one and the start of the
-    next both hold, so a song broken up by pauses or instrumental bars is one
-    range. A range's ``singing_end`` is therefore written once the audio after
+    already written. Last, the start is placed by the audio itself, at the
+    segment's start or the end of a pause (see ``place_start``). A range also
+    stays open across the gap between VAD segments while the end of one and the
+    start of the next both hold, so a song broken up by pauses or instrumental
+    bars is one range. A range's ``singing_end`` is therefore written once the audio after
     it has been scored (the next segment, or the end of the stream), and
     repeats the range's start.
     """
@@ -462,32 +464,47 @@ class SingingTracker:
             self._close()
         return timeline
 
-    def write_events(self, timeline: "SingingTimeline") -> None:
-        """Decide the singing spans of a scored segment and write the starts and ends inside it."""
-        singing = np.zeros(len(timeline.scores), dtype=bool)
-        for i, score in enumerate(timeline.scores):
-            lo, hi = float(timeline.edges[i]), float(timeline.edges[i + 1])
+    def write_events(self, timeline: "SingingTimeline", audio: npt.NDArray[np.float32]) -> None:
+        """Decide the singing spans of a scored segment and write the starts and ends inside it.
+
+        ``audio`` is the segment's audio, used to place the starts.
+        """
+        edges, scores = timeline.edges, timeline.scores
+        timeline.singing = []
+        earliest = timeline.start
+        for i, score in enumerate(scores):
+            first = i
             if self._open_start is None:
                 if score < self.threshold:
                     continue
-                first = i
-                while first > 0 and timeline.scores[first - 1] >= self.hold_threshold:
+                while first > 0 and scores[first - 1] >= self.hold_threshold:
                     first -= 1
-                singing[first:i] = True
-                self._open_start = start = float(timeline.edges[first])
-                lengths = np.diff(timeline.edges[first:i + 1])
-                self._weighted = float((timeline.scores[first:i] * lengths).sum())
-                self._duration = lo - start
+                last = i
+                while last + 1 < len(scores) and scores[last + 1] >= self.hold_threshold:
+                    last += 1
+                self._open_start = start = timeline.start + place_start(
+                    audio,
+                    float(edges[first]) - timeline.start,
+                    earliest - timeline.start,
+                    float(edges[last]) - timeline.start,
+                )
+                self._weighted = self._duration = 0.0
+                first = 0  # the start may have moved before the first span that holds
                 write_jsonl_boundary("singing_start", start, self.output_file)
                 logger.info("[SINGING] Singing started at %s", format_timestamp(start))
             elif score < self.hold_threshold:
+                timeline.singing.append((max(self._open_start, timeline.start), self._open_end))
                 self._close()
+                earliest = float(edges[i])
                 continue
-            singing[i] = True
-            self._open_end = hi
-            self._weighted += float(score) * (hi - lo)
-            self._duration += hi - lo
-        timeline.singing = singing
+            for j in range(first, i + 1):
+                lo, hi = float(edges[j]), float(edges[j + 1])
+                inside = max(0.0, hi - max(lo, self._open_start))
+                self._weighted += float(scores[j]) * inside
+                self._duration += inside
+            self._open_end = float(edges[i + 1])
+        if self._open_start is not None:
+            timeline.singing.append((max(self._open_start, timeline.start), self._open_end))
 
     def finish(self) -> list[tuple[float, float, float]]:
         """Close a range still open at the end of the audio; return all ranges."""
@@ -537,7 +554,7 @@ def transcribe_vad_segment(
     timeline = singing.score(segment) if singing is not None else None
     write_jsonl_boundary("segment_start", segment.start, output_file)
     if singing is not None and timeline is not None:
-        singing.write_events(timeline)
+        singing.write_events(timeline, segment.audio)
 
     transcribed = transcriber.transcribe(segment.audio, segment.start)
     for ts in transcribed:
