@@ -134,9 +134,23 @@ class TestTimelineMeanProb:
 class TestTimelineSingingFraction:
     def test_share_inside_ranges(self):
         tl = _timeline([0.0, 4.0, 10.0], [0.9, 0.1])
-        tl.singing = np.array([1.0, 0.0])
+        tl.singing = [(0.0, 4.0)]
         assert tl.singing_fraction(0.0, 10.0) == pytest.approx(0.4)
         assert tl.singing_fraction(0.0, 4.0) == 1.0
+
+    def test_range_starting_inside_a_span(self):
+        tl = _timeline([0.0, 5.0, 7.5], [0.1, 0.9])
+        tl.singing = [(5.75, 7.5)]
+        assert tl.singing_fraction(5.0, 5.25) == 0.0
+        assert tl.singing_fraction(6.0, 7.0) == 1.0
+        assert tl.singing_fraction(5.25, 6.25) == pytest.approx(0.5)
+
+    def test_empty_interval_is_inside_or_not(self):
+        tl = _timeline([0.0, 5.0, 7.5], [0.1, 0.9])
+        tl.singing = [(5.75, 7.5)]
+        assert tl.singing_fraction(5.5, 5.5) == 0.0
+        assert tl.singing_fraction(6.0, 6.0) == 1.0
+        assert tl.singing_fraction(9.0, 9.5) == 1.0  # past the segment: its nearest point
 
     def test_needs_ranges_decided(self):
         with pytest.raises(AssertionError):
@@ -159,7 +173,7 @@ class TestJsonlSingingFields:
 
     def test_scored_over_the_line_span(self):
         tl = _timeline([0.0, 5.0, 10.0], [0.1, 0.93456])
-        tl.singing = np.array([0.0, 1.0])
+        tl.singing = [(5.0, 10.0)]
         record = self._write(start=5.0, end=10.0, singing=tl)
         assert record["singing_prob"] == pytest.approx(0.93456)
         assert record["possible_singing"] is True
@@ -168,14 +182,14 @@ class TestJsonlSingingFields:
     def test_flag_follows_ranges_not_score(self):
         # a held span below the start threshold still counts as singing
         tl = _timeline([0.0, 1.0], [0.42])
-        tl.singing = np.array([1.0])
+        tl.singing = [(0.0, 1.0)]
         record = self._write(singing=tl)
         assert record["singing_prob"] == pytest.approx(0.42)
         assert record["possible_singing"] is True
 
     def test_most_of_the_line_must_be_singing(self):
         tl = _timeline([0.0, 4.0, 10.0], [0.9, 0.1])
-        tl.singing = np.array([1.0, 0.0])
+        tl.singing = [(0.0, 4.0)]
         assert self._write(start=0.0, end=10.0, singing=tl)["possible_singing"] is False
         assert self._write(start=0.0, end=6.0, singing=tl)["possible_singing"] is True
 
@@ -362,24 +376,21 @@ class TestSingingTracker:
         assert _events(records)[1] == ("singing_start", 4000)
         assert records[-1]["start_ms"] == 4000
         assert ranges == [(4.0, 12.0, pytest.approx((0.4 * 2 + 0.45 * 1 + 0.6 * 5) / 8))]
-        assert tl.singing is not None
-        assert tl.singing.tolist() == [0.0, 1.0, 1.0, 1.0]
+        assert tl.singing == [(4.0, 12.0)]
 
     def test_start_near_the_segment_start_moves_there(self):
         tl = _timeline([20.0, 22.0, 30.0], [0.1, 0.6])
         records, ranges = _run_segments([tl])
         assert _events(records)[1] == ("singing_start", 20000)
         assert ranges == [(20.0, 30.0, pytest.approx((0.1 * 2 + 0.6 * 8) / 10))]
-        assert tl.singing is not None
-        assert tl.singing.tolist() == [1.0, 1.0]
+        assert tl.singing == [(20.0, 30.0)]
 
     def test_start_moves_back_to_a_pause(self):
         tl = _timeline([100.0, 104.0, 108.0, 116.0], [0.1, 0.2, 0.6])
         records, ranges = _run_segments([tl], audio=[_tone(16, (5.0, 6.0))])
         assert _events(records)[1][0] == "singing_start"
         assert ranges == [(pytest.approx(106.0, abs=0.05), 116.0, pytest.approx((0.2 * 2 + 0.6 * 8) / 10, abs=0.01))]
-        assert tl.singing is not None
-        assert tl.singing.tolist() == pytest.approx([0.0, 0.5, 1.0], abs=0.02)
+        assert tl.singing == _spans(ranges)
 
     def test_start_moves_on_to_a_pause(self):
         # the opening span and part of the next are still talk
@@ -387,13 +398,24 @@ class TestSingingTracker:
         records, ranges = _run_segments([tl], audio=[_tone(18, (10.5, 11.0))])
         assert _events(records)[1][0] == "singing_start"
         assert ranges == [(pytest.approx(111.0, abs=0.05), 118.0, pytest.approx((0.6 * 3 + 0.8 * 4) / 7, abs=0.01))]
-        assert tl.singing is not None
-        assert tl.singing.tolist() == pytest.approx([0.0, 0.0, 0.75, 1.0], abs=0.02)
+        assert tl.singing == _spans(ranges)
+
+    def test_start_moves_to_a_pause_inside_the_only_span(self):
+        tl = _timeline([0.0, 2.5, 5.0, 7.5, 10.0], [0.1, 0.1, 0.6, 0.1])
+        _, ranges = _run_segments([tl], audio=[_tone(10, (5.25, 5.75))])
+        assert ranges == [(pytest.approx(5.75, abs=0.05), 7.5, pytest.approx(0.6))]
+
+    def test_silence_at_the_segment_end_is_not_a_start(self):
+        # the last frame is a partial one, so the silence seems to end just before the segment does
+        tl = _timeline([0.0, 5.0, 7.53], [0.1, 0.6])
+        _, ranges = _run_segments([tl], audio=[_tone(7.53, (7.0, 7.53))])
+        assert _spans(ranges) == [(5.0, 7.53)]
 
     def test_start_moves_back_only_to_the_last_low_score(self):
         tl = _timeline([0.0, 2.5, 5.0, 7.5, 10.0, 12.5], [0.6, 0.45, 0.3, 0.45, 0.6])
         _, ranges = _run_segments([tl])
         assert _spans(ranges) == [(0.0, 5.0), (7.5, 12.5)]
+        assert tl.singing == [(0.0, 5.0), (7.5, 12.5)]
 
     def test_start_does_not_move_into_an_earlier_segment(self):
         records, ranges = _run_segments([
@@ -418,11 +440,13 @@ class TestSingingTracker:
             SingingTracker(_TimelineDetector([]), io.StringIO(), threshold=0.5, hold_threshold=0.6)
 
     def test_range_continues_across_segment_gap(self):
-        records, ranges = _run_segments([
+        timelines = [
             _timeline([0.0, 5.0, 10.0], [0.1, 0.9]),
             _timeline([12.0, 20.0], [0.45]),
             _timeline([25.0, 30.0, 40.0], [0.8, 0.1]),
-        ])
+        ]
+        records, ranges = _run_segments(timelines)
+        assert [tl.singing for tl in timelines] == [[(5.0, 10.0)], [(12.0, 20.0)], [(25.0, 30.0)]]
         assert _events(records) == [
             ("segment_start", 0), ("singing_start", 5000), ("segment_end", 10000),
             ("segment_start", 12000), ("segment_end", 20000),

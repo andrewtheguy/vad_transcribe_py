@@ -470,7 +470,7 @@ class SingingTracker:
         ``audio`` is the segment's audio, used to place the starts.
         """
         edges, scores = timeline.edges, timeline.scores
-        singing = np.zeros(len(scores), dtype=np.float64)
+        timeline.singing = []
         earliest = timeline.start
         for i, score in enumerate(scores):
             first = i
@@ -486,25 +486,25 @@ class SingingTracker:
                     audio,
                     float(edges[first]) - timeline.start,
                     earliest - timeline.start,
-                    float(edges[last]) - timeline.start,
+                    float(edges[last + 1]) - timeline.start,
                 )
                 self._weighted = self._duration = 0.0
                 first = 0  # the start may have moved before the first span that holds
                 write_jsonl_boundary("singing_start", start, self.output_file)
                 logger.info("[SINGING] Singing started at %s", format_timestamp(start))
             elif score < self.hold_threshold:
+                timeline.singing.append((max(self._open_start, timeline.start), self._open_end))
                 self._close()
                 earliest = float(edges[i])
                 continue
             for j in range(first, i + 1):
                 lo, hi = float(edges[j]), float(edges[j + 1])
                 inside = max(0.0, hi - max(lo, self._open_start))
-                if inside > 0:
-                    singing[j] = inside / (hi - lo)
-                    self._weighted += float(scores[j]) * inside
-                    self._duration += inside
+                self._weighted += float(scores[j]) * inside
+                self._duration += inside
             self._open_end = float(edges[i + 1])
-        timeline.singing = singing
+        if self._open_start is not None:
+            timeline.singing.append((max(self._open_start, timeline.start), self._open_end))
 
     def finish(self) -> list[tuple[float, float, float]]:
         """Close a range still open at the end of the audio; return all ranges."""

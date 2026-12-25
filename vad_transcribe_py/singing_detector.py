@@ -97,8 +97,11 @@ class SingingTimeline:
     """Span boundaries in stream seconds, one more than ``scores``."""
     scores: npt.NDArray[np.float32]
     """Per-span ``max(top singing-class score, Music * (1 - Speech))``."""
-    singing: npt.NDArray[np.float64] | None = None
-    """Per-span: share of it inside a singing range. Set by the caller that decides the ranges."""
+    singing: list[tuple[float, float]] | None = None
+    """Parts of the segment inside a singing range, as (start, end) in stream seconds.
+
+    Set by the caller that decides the ranges.
+    """
 
     @property
     def start(self) -> float:
@@ -108,28 +111,32 @@ class SingingTimeline:
     def end(self) -> float:
         return float(self.edges[-1])
 
-    def _mean(self, values: npt.NDArray, start: float, end: float) -> float:
-        """Duration-weighted mean of per-span ``values`` over ``[start, end]``, clipped to the segment.
+    def _clip(self, start: float, end: float) -> tuple[float, float]:
+        return min(max(start, self.start), self.end), min(max(end, self.start), self.end)
 
-        An empty or out-of-segment interval gets the value of the span nearest to it.
+    def mean_prob(self, start: float, end: float) -> float:
+        """Duration-weighted mean score over ``[start, end]``, clipped to the segment.
+
+        An empty or out-of-segment interval gets the score of the span nearest to it.
         """
-        lo = min(max(start, self.start), self.end)
-        hi = min(max(end, self.start), self.end)
+        lo, hi = self._clip(start, end)
         overlap = np.clip(np.minimum(self.edges[1:], hi) - np.maximum(self.edges[:-1], lo), 0.0, None)
         total = overlap.sum()
         if total <= 0:
             index = int(np.searchsorted(self.edges, lo, side="right")) - 1
-            return float(values[min(max(index, 0), len(values) - 1)])
-        return float((overlap * values).sum() / total)
-
-    def mean_prob(self, start: float, end: float) -> float:
-        """Duration-weighted mean score over ``[start, end]``."""
-        return self._mean(self.scores, start, end)
+            return float(self.scores[min(max(index, 0), len(self.scores) - 1)])
+        return float((overlap * self.scores).sum() / total)
 
     def singing_fraction(self, start: float, end: float) -> float:
-        """Share of ``[start, end]`` inside a singing range; needs ``singing`` set."""
+        """Share of ``[start, end]``, clipped to the segment, inside a singing range; needs ``singing`` set.
+
+        An empty or out-of-segment interval is 1 or 0: whether its nearest point is inside one.
+        """
         assert self.singing is not None, "singing ranges not decided yet"
-        return self._mean(self.singing, start, end)
+        lo, hi = self._clip(start, end)
+        if hi <= lo:
+            return float(any(a <= lo <= b for a, b in self.singing))
+        return sum(max(0.0, min(b, hi) - max(a, lo)) for a, b in self.singing) / (hi - lo)
 
 
 def _resolve_device(device: str | None) -> str:
@@ -180,10 +187,11 @@ def place_start(audio: npt.NDArray[np.float32], start: float, earliest: float, l
     or singing began there after a silence. Any other moves to the end of the
     longest pause within ``START_PAUSE_SECONDS`` (the nearest of equals), as
     talk and a song or jingle after it usually have one between them. Without
-    a pause it stays.
+    a pause it stays. Silence that lasts to the end of ``audio`` is no pause, as
+    nothing is sung after it.
 
-    The result is kept within ``[earliest, latest]``: after the range before it
-    (0 if the segment has none), and before the range is over.
+    The result is at least ``earliest``, the end of the range before it (0 if
+    the segment has none), and before ``latest``, the end of its own range.
     """
     if earliest <= 0 and start <= START_SEGMENT_SECONDS:
         return 0.0
@@ -203,7 +211,7 @@ def place_start(audio: npt.NDArray[np.float32], start: float, earliest: float, l
         at = (first + end * frame) / SAMPLE_RATE
         distance = abs(at - start)
         if ((end - begin) * frame >= PAUSE_MIN_SECONDS * SAMPLE_RATE
-                and distance <= START_PAUSE_SECONDS and earliest <= at <= latest):
+                and distance <= START_PAUSE_SECONDS and earliest <= at < latest and end < n_frames):
             pauses.append((end - begin, -distance, at))
     return max(pauses)[2] if pauses else start
 
