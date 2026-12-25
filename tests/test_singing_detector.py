@@ -400,13 +400,14 @@ class TestSingingTracker:
         assert ranges == [(pytest.approx(111.0, abs=0.05), 118.0, pytest.approx((0.6 * 3 + 0.8 * 4) / 7, abs=0.01))]
         assert tl.singing == _spans(ranges)
 
-    def test_start_moves_to_a_pause_inside_the_only_span(self):
-        tl = _timeline([0.0, 2.5, 5.0, 7.5, 10.0], [0.1, 0.1, 0.6, 0.1])
-        _, ranges = _run_segments([tl], audio=[_tone(10, (5.25, 5.75))])
-        assert ranges == [(pytest.approx(5.75, abs=0.05), 7.5, pytest.approx(0.6))]
+    @pytest.mark.parametrize("pause", [(5.25, 5.75), (7.0, 7.45), (7.0, 7.5)])
+    def test_start_does_not_move_into_the_last_span(self, pause):
+        # a pause ending at or near the range's end would leave almost nothing of it
+        edges = [0.608 + t for t in (0.0, 2.5, 5.0, 7.5, 10.0)]
+        _, ranges = _run_segments([_timeline(edges, [0.1, 0.1, 0.6, 0.1])], audio=[_tone(10, pause)])
+        assert ranges == [(pytest.approx(5.608), pytest.approx(8.108), pytest.approx(0.6))]
 
     def test_silence_at_the_segment_end_is_not_a_start(self):
-        # the last frame is a partial one, so the silence seems to end just before the segment does
         tl = _timeline([0.0, 5.0, 7.53], [0.1, 0.6])
         _, ranges = _run_segments([tl], audio=[_tone(7.53, (7.0, 7.53))])
         assert _spans(ranges) == [(5.0, 7.53)]

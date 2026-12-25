@@ -187,11 +187,12 @@ def place_start(audio: npt.NDArray[np.float32], start: float, earliest: float, l
     or singing began there after a silence. Any other moves to the end of the
     longest pause within ``START_PAUSE_SECONDS`` (the nearest of equals), as
     talk and a song or jingle after it usually have one between them. Without
-    a pause it stays. Silence that lasts to the end of ``audio`` is no pause, as
-    nothing is sung after it.
+    a pause it stays.
 
-    The result is at least ``earliest``, the end of the range before it (0 if
-    the segment has none), and before ``latest``, the end of its own range.
+    The result is kept within ``[earliest, latest]``: after the range before it
+    (0 if the segment has none), and no later than where its own range's last
+    span begins. So a one-span range never starts later, even if a pause inside
+    it would fit better; allowing that can leave a range of almost no length.
     """
     if earliest <= 0 and start <= START_SEGMENT_SECONDS:
         return 0.0
@@ -211,7 +212,7 @@ def place_start(audio: npt.NDArray[np.float32], start: float, earliest: float, l
         at = (first + end * frame) / SAMPLE_RATE
         distance = abs(at - start)
         if ((end - begin) * frame >= PAUSE_MIN_SECONDS * SAMPLE_RATE
-                and distance <= START_PAUSE_SECONDS and earliest <= at < latest and end < n_frames):
+                and distance <= START_PAUSE_SECONDS and earliest <= at <= latest):
             pauses.append((end - begin, -distance, at))
     return max(pauses)[2] if pauses else start
 

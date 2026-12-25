@@ -486,7 +486,7 @@ class SingingTracker:
                     audio,
                     float(edges[first]) - timeline.start,
                     earliest - timeline.start,
-                    float(edges[last + 1]) - timeline.start,
+                    float(edges[last]) - timeline.start,
                 )
                 self._weighted = self._duration = 0.0
                 first = 0  # the start may have moved before the first span that holds
