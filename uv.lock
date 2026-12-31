@@ -1653,16 +1653,16 @@ wheels = [
 
 [[package]]
 name = "vad-rust"
-version = "0.0.2"
-source = { registry = "https://github.com/andrewtheguy/vad_rust/releases/expanded_assets/v0.0.2" }
+version = "0.0.3"
+source = { registry = "https://github.com/andrewtheguy/vad_rust/releases/expanded_assets/v0.0.3" }
 dependencies = [
     { name = "numpy" },
 ]
 wheels = [
-    { url = "https://github.com/andrewtheguy/vad_rust/releases/download/v0.0.2/vad_rust-0.0.2-cp39-abi3-macosx_11_0_arm64.whl" },
-    { url = "https://github.com/andrewtheguy/vad_rust/releases/download/v0.0.2/vad_rust-0.0.2-cp39-abi3-manylinux_2_28_aarch64.whl" },
-    { url = "https://github.com/andrewtheguy/vad_rust/releases/download/v0.0.2/vad_rust-0.0.2-cp39-abi3-manylinux_2_28_x86_64.whl" },
-    { url = "https://github.com/andrewtheguy/vad_rust/releases/download/v0.0.2/vad_rust-0.0.2-cp39-abi3-win_amd64.whl" },
+    { url = "https://github.com/andrewtheguy/vad_rust/releases/download/v0.0.3/vad_rust-0.0.3-cp39-abi3-macosx_11_0_arm64.whl" },
+    { url = "https://github.com/andrewtheguy/vad_rust/releases/download/v0.0.3/vad_rust-0.0.3-cp39-abi3-manylinux_2_34_aarch64.whl" },
+    { url = "https://github.com/andrewtheguy/vad_rust/releases/download/v0.0.3/vad_rust-0.0.3-cp39-abi3-manylinux_2_34_x86_64.whl" },
+    { url = "https://github.com/andrewtheguy/vad_rust/releases/download/v0.0.3/vad_rust-0.0.3-cp39-abi3-win_amd64.whl" },
 ]
 
 [[package]]
@@ -1719,7 +1719,7 @@ requires-dist = [
     { name = "torchaudio", specifier = ">=2.11.1" },
     { name = "tqdm", specifier = ">=4.67.3" },
     { name = "transformers", specifier = ">=5.27.0" },
-    { name = "vad-rust", specifier = "==0.0.2", index = "https://github.com/andrewtheguy/vad_rust/releases/expanded_assets/v0.0.2" },
+    { name = "vad-rust", specifier = "==0.0.3", index = "https://github.com/andrewtheguy/vad_rust/releases/expanded_assets/v0.0.3" },
     { name = "zhconv-rs", specifier = ">=0.3.2.post2,<0.4" },
 ]
 provides-extras = ["nvidia-whisper"]
