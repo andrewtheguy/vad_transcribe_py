@@ -6,7 +6,7 @@ authors = [{ name = "Andrew Chen", email = "hello@andrewtheguy.com" }]
 requires-python = ">=3.14"
 readme = "README.md"
 dependencies = [
-    "vad_rust==0.0.3",
+    "vad_rust==0.0.4",
     "argparse>=1.4.0,<2",
     "scipy>=1.14.1,<2",
     "python-dotenv>=1.0.1,<2",
@@ -47,7 +47,7 @@ explicit = true
 # change it here and in the dependency together.
 [[tool.uv.index]]
 name = "vad-rust"
-url = "https://github.com/andrewtheguy/vad_rust/releases/expanded_assets/v0.0.3"
+url = "https://github.com/andrewtheguy/vad_rust/releases/expanded_assets/v0.0.4"
 format = "flat"
 explicit = true
 
