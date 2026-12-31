@@ -87,3 +87,6 @@ tmp/
 .claude/
 /native-helper/target/
 .DS_Store
+
+# Local only: secrets, scratch files and private notes
+CLAUDE.local.md
