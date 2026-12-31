@@ -32,14 +32,11 @@ class TestGetWindowSizeSamples:
         assert get_window_size_samples() == 512
         assert get_window_size_samples(16000) == 512
 
-    def test_8khz(self):
-        """Test 8kHz sample rate returns 256 samples."""
-        assert get_window_size_samples(8000) == 256
-
-    def test_other_sample_rates(self):
-        """Test other sample rates return 256 samples."""
-        assert get_window_size_samples(44100) == 256
-        assert get_window_size_samples(48000) == 256
+    @pytest.mark.parametrize("sample_rate", [8000, 44100, 48000])
+    def test_other_sample_rates_are_refused(self, sample_rate):
+        """The VAD model takes 16 kHz audio only."""
+        with pytest.raises(ValueError, match="16000 Hz audio only"):
+            get_window_size_samples(sample_rate)
 
 
 class TestAudioSegment:
@@ -217,19 +214,24 @@ class TestSpeechDetector:
     def test_custom_parameters(self):
         """Test SpeechDetector with custom parameters."""
         detector = SpeechDetector(
-            sample_rate=8000,
+            sample_rate=16000,
             min_speech_seconds=1.0,
             soft_limit_seconds=30.0,
             speech_threshold=0.7,
             look_back_seconds=0.5,
         )
 
-        assert detector.sample_rate == 8000
+        assert detector.sample_rate == 16000
         assert detector.min_speech_seconds == 1.0
         assert detector.soft_limit_seconds == 30.0
         assert detector.speech_threshold == 0.7
         assert detector.look_back_seconds == 0.5
-        assert detector._window_size_samples == 256  # 8kHz uses 256 samples
+        assert detector._window_size_samples == 512
+
+    def test_other_sample_rate_is_refused(self):
+        """The VAD model takes 16 kHz audio only."""
+        with pytest.raises(ValueError, match="16000 Hz audio only"):
+            SpeechDetector(sample_rate=8000)
 
     def test_segment_callback_invocation(self, mock_segment_callback):
         """Test that callback is invoked when provided."""

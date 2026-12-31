@@ -1,6 +1,6 @@
 # VAD Transcribe - File Transcription Tool
 
-**VAD Transcribe** is a file-based audio transcription tool that combines voice activity detection (VAD) with AI-powered transcription. It uses [silero-vad](https://github.com/snakers4/silero-vad) to intelligently detect speech segments and offers several transcription backends, selected with `--backend` (model override with `--model`):
+**VAD Transcribe** is a file-based audio transcription tool that combines voice activity detection (VAD) with AI-powered transcription. It uses [Silero VAD](https://github.com/snakers4/silero-vad), run by [vad_rust](https://github.com/andrewtheguy/vad_rust) (Rust, on Burn), to intelligently detect speech segments and offers several transcription backends, selected with `--backend` (model override with `--model`):
 
 - [Whisper](https://huggingface.co/openai/whisper-large-v3-turbo) (default, `--backend whisper`) - OpenAI's Whisper large-v3-turbo via HuggingFace Transformers, multilingual ASR. Default model: `large-v3-turbo` (`--model` takes other Whisper model names, HF repo IDs, or a local directory)
 - [Moonshine](https://github.com/usefulsensors/moonshine) (`--backend moonshine`) - Fast ONNX-based ASR models (English: streaming, Chinese/Spanish: non-streaming). Auto-downloaded on first use. Requires `--language`; the model is auto-selected (`small-streaming` for English, `base` for Chinese/Spanish).

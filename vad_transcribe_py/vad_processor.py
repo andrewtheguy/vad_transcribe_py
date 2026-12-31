@@ -10,8 +10,7 @@ from collections.abc import Callable
 
 import numpy as np
 import numpy.typing as npt
-import torch
-from silero_vad import load_silero_vad
+import vad_rust
 
 # Default sample rate for VAD processing
 TARGET_SAMPLE_RATE = 16000
@@ -98,9 +97,13 @@ class AudioSegment:
         )
 
 
-def get_window_size_samples(sample_rate: int = 16000) -> int:
-    """Get VAD window size in samples based on sample rate."""
-    return 512 if sample_rate == 16000 else 256
+def get_window_size_samples(sample_rate: int = TARGET_SAMPLE_RATE) -> int:
+    """Get VAD window size in samples. The model takes 16 kHz audio only."""
+    if sample_rate != vad_rust.SAMPLE_RATE:
+        raise ValueError(
+            f"The VAD model takes {vad_rust.SAMPLE_RATE} Hz audio only, not {sample_rate} Hz."
+        )
+    return vad_rust.WINDOW_SIZE
 
 
 class SpeechDetector:
@@ -140,11 +143,11 @@ class SpeechDetector:
                 "soft_limit_seconds cannot exceed hard_limit_seconds."
             )
 
-        # TorchScript loading is unsupported on Python 3.14+.
-        self.vad_model = load_silero_vad(onnx=True)
-
-        # Window configuration
+        # Window configuration (refuses a sample rate the model cannot take)
         self._window_size_samples = get_window_size_samples(self.sample_rate)
+
+        # Silero VAD running on Burn (vad_rust), on the CPU, weights embedded.
+        self.vad_model = vad_rust.SileroVad()
         self._window_seconds = self._window_size_samples / self.sample_rate
         self.look_back_seconds = max(0.0, look_back_seconds)
 
@@ -207,8 +210,7 @@ class SpeechDetector:
 
     def _speech_probability(self, audio: npt.NDArray[np.float32]) -> float:
         """Silero speech probability for one window."""
-        audio_tensor = torch.from_numpy(audio)
-        return self.vad_model(audio_tensor, self.sample_rate).item()
+        return self.vad_model.process(audio)
 
     def _start_segment(
         self,
@@ -323,7 +325,7 @@ class SpeechDetector:
             duration_seconds=duration_seconds,
         )
 
-        self.vad_model.reset_states()
+        self.vad_model.reset()
         self._windows = []
         self._probs = []
 
@@ -344,7 +346,7 @@ class SpeechDetector:
         self._has_speech_begin_timestamp = None
         self._look_back_buffer.clear()
         self._pending_non_speech_seconds = 0.0
-        self.vad_model.reset_states()
+        self.vad_model.reset()
 
     @property
     def is_in_speech(self) -> bool:
