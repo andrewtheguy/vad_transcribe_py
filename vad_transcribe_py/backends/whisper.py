@@ -138,7 +138,7 @@ class WhisperBackend(TranscriberBase):
     def _load_whisper(self) -> None:
         """Load Whisper model via HuggingFace Transformers pipeline."""
         try:
-            from transformers import AutoConfig, AutoModelForSpeechSeq2Seq, AutoProcessor, GenerationConfig, pipeline
+            from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor, GenerationConfig, pipeline
         except ImportError:
             raise ImportError(
                 "transformers is not installed. "
@@ -150,12 +150,12 @@ class WhisperBackend(TranscriberBase):
         self._device, torch_dtype = _get_device_and_dtype(device=self._requested_device)
 
         # Fail on an unsupported language before downloading or loading the weights.
-        try:
-            generation_config = GenerationConfig.from_pretrained(model_id)
-        except OSError:
-            AutoConfig.from_pretrained(model_id)  # a wrong model name fails here with its own error
-            generation_config = None  # the model has no generation_config.json
-        self.language = _resolve_whisper_language(self.language, self.model, generation_config)
+        if self.language:
+            try:
+                generation_config = GenerationConfig.from_pretrained(model_id)
+            except OSError as e:  # missing or malformed file, or a wrong model name; the message says which
+                raise ValueError(f"Cannot read the generation config of Whisper model {self.model}: {e}") from e
+            self.language = _resolve_whisper_language(self.language, self.model, generation_config)
 
         model = AutoModelForSpeechSeq2Seq.from_pretrained(
             model_id, dtype=torch_dtype, low_cpu_mem_usage=True, use_safetensors=True

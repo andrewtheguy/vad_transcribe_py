@@ -96,22 +96,22 @@ def test_whisper_language_depends_on_the_model():
     assert _resolve_whisper_language("yue", "alvanlii/whisper-small-cantonese", WHISPER_SMALL) == "zh"
 
 
-@pytest.mark.parametrize("generation_config", [None, SimpleNamespace(is_multilingual=True)])
-def test_whisper_model_without_a_language_list_rejects_any_language(generation_config):
+def test_whisper_model_without_a_language_list_rejects_any_language():
+    generation_config = SimpleNamespace(is_multilingual=True)
     # Transformers would reject the language too, but only after loading the weights.
     with pytest.raises(ValueError, match="some/model does not list its languages"):
         _resolve_whisper_language("en", "some/model", generation_config)
     assert _resolve_whisper_language(None, "some/model", generation_config) is None
 
 
-def test_whisper_wrong_model_name_is_not_reported_as_a_language_error(monkeypatch):
-    def missing(_model):
-        raise OSError("no such model")
+def test_whisper_unreadable_config_keeps_the_original_error(monkeypatch):
+    # Transformers raises OSError for a missing file, a malformed one and a wrong model name.
+    def unreadable(_model):
+        raise OSError("not a valid JSON file")
 
-    monkeypatch.setattr("transformers.GenerationConfig.from_pretrained", missing)
-    monkeypatch.setattr("transformers.AutoConfig.from_pretrained", missing)
-    with pytest.raises(OSError, match="no such model"):
-        create_transcriber("en", model="no/such-model")
+    monkeypatch.setattr("transformers.GenerationConfig.from_pretrained", unreadable)
+    with pytest.raises(ValueError, match="generation config of Whisper model some/model: not a valid JSON file"):
+        create_transcriber("en", model="some/model")
 
 
 @pytest.mark.parametrize("source", [["--file", "a.wav"], ["--stdin"]])
