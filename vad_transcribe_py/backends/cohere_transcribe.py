@@ -57,7 +57,7 @@ def resolve_language(language: str | None) -> str | None:
     if language.lower() in _CANTONESE_CODES:
         raise ValueError(
             f"Cohere Transcribe does not support Cantonese ('{language}'). "
-            "Use a backend that does: whisper, qwen-asr-rs, qwen-asr-mlx, or glm-asr."
+            "Use a backend that does: whisper, qwen-asr-rs, or qwen-asr-mlx."
         )
     if language not in COHERE_TRANSCRIBE_LANGUAGES:
         raise ValueError(

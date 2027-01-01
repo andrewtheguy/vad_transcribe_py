@@ -271,35 +271,6 @@ def create_transcriber(
             condition=True if condition is None else condition,
             device=device,
         )
-    elif backend == 'glm-asr':
-        from vad_transcribe_py.backends.glm_asr import GLM_ASR_DEFAULT_MODEL, GLMASRBackend
-
-        if condition is True:
-            raise ValueError("condition=True is not supported by the glm-asr backend")
-
-        return GLMASRBackend(
-            language=language,
-            model=model if model is not None else GLM_ASR_DEFAULT_MODEL,
-            chinese_conversion=chinese_conversion,
-            num_threads=num_threads,
-            device=device,
-        )
-    elif backend == 'glm-asr-mlx':
-        from vad_transcribe_py.backends.glm_asr_mlx import (
-            GLM_ASR_MLX_DEFAULT_MODEL,
-            GLMASRMLXBackend,
-        )
-
-        if condition is True:
-            raise ValueError("condition=True is not supported by the glm-asr-mlx backend")
-
-        return GLMASRMLXBackend(
-            language=language,
-            model=model if model is not None else GLM_ASR_MLX_DEFAULT_MODEL,
-            chinese_conversion=chinese_conversion,
-            num_threads=num_threads,
-            device=device,
-        )
     elif backend == 'nemotron-asr':
         from vad_transcribe_py.backends.nemotron_asr import (
             NEMOTRON_ASR_DEFAULT_MODEL,
@@ -341,19 +312,6 @@ def create_transcriber(
             device=device,
             sub_timestamps=sub_timestamps,
             transcript_mode=mode,
-        )
-    elif backend == 'nvidia-whisper':
-        from vad_transcribe_py.backends.nvidia_whisper import NvidiaWhisperBackend
-
-        if condition is True:
-            raise ValueError("condition=True is not supported by the nvidia-whisper backend")
-
-        return NvidiaWhisperBackend(
-            language=language,
-            model=model,
-            chinese_conversion=chinese_conversion,
-            num_threads=num_threads,
-            device=device,
         )
     else:
         raise ValueError(f"Unsupported backend: {backend}")

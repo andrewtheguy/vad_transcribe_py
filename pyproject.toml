@@ -1,6 +1,6 @@
 [project]
 name = "vad-transcribe-py"
-version = "0.0.9"
+version = "0.0.10"
 description = ""
 authors = [{ name = "Andrew Chen", email = "hello@andrewtheguy.com" }]
 requires-python = ">=3.14"
@@ -23,9 +23,6 @@ dependencies = [
     "mlx-audio>=0.4.2; sys_platform == 'darwin'",
     "torchaudio>=2.11.1",
 ]
-
-[project.optional-dependencies]
-nvidia-whisper = ["nvidia-riva-client>=2.25.1,<2.26.0"]
 
 [project.scripts]
 vad-transcribe-py = "vad_transcribe_py.cli:main"
@@ -83,9 +80,9 @@ dev = [
 exclude = ["build", "dist", "tests", "scripts", "tmp"]
 
 [tool.ty.analysis]
-# mlx-audio is macOS-only (sys_platform == 'darwin') and riva comes from the
-# optional nvidia-whisper extra, so neither is installed on Linux CI.
-allowed-unresolved-imports = ["mlx_audio.**", "riva.**"]
+# mlx-audio is macOS-only (sys_platform == 'darwin'), so it isn't installed on
+# Linux CI.
+allowed-unresolved-imports = ["mlx_audio.**"]
 
 [build-system]
 requires = ["hatchling"]
