@@ -172,7 +172,23 @@ def test_resolve_model_for_a_language_in_several_models():
 
 def test_resolve_model_keeps_a_model_given_by_the_user():
     assert resolve_model("en", "en-es-it-pt") == "en-es-it-pt"
+    assert resolve_model("zh-Hant", "zh") == "zh"
+    # A local file's languages are only known once it is loaded.
     assert resolve_model("nn", "./custom.tzf") == "./custom.tzf"
+
+
+def test_resolve_model_rejects_a_model_id_without_the_language():
+    with pytest.raises(
+        UnsupportedLanguageError,
+        match=r"^Language 'ru' is not supported by the tinyasr backend with model en-es-it-pt\. Supported: en, es, it, pt\.$",
+    ):
+        resolve_model("ru", "en-es-it-pt")
+
+
+def test_tinyasr_rejects_a_model_id_without_the_language_before_loading(stub_tinyasr):
+    with pytest.raises(UnsupportedLanguageError, match="with model en-es-it-pt"):
+        TinyASRBackend(language="ru", model="en-es-it-pt")
+    assert stub_tinyasr == []
 
 
 def test_resolve_model_rejects_a_language_no_model_has():
@@ -289,6 +305,9 @@ def test_join_lines_leaves_no_space_next_to_cjk():
     assert join_lines(["你好。", "再見。"]) == "你好。再見。"
     assert join_lines(["OK。", "好"]) == "OK。好"
     assert join_lines(["好", "OK"]) == "好OK"
+    assert join_lines(["こんにちは。", "元気です。"]) == "こんにちは。元気です。"
+    # Korean is written with spaces.
+    assert join_lines(["안녕하세요.", "반갑습니다."]) == "안녕하세요. 반갑습니다."
     assert join_lines(["", "Hello.", ""]) == "Hello."
 
 
@@ -301,6 +320,18 @@ def test_split_sentences_ends_a_line_at_terminal_punctuation():
     chinese = [Word("好", 0.0, 0.1, False), Word("嗎？", 0.1, 0.2, True), Word("好。", 0.3, 0.4, True)]
     assert [join_words(sentence) for sentence in split_sentences(chinese)] == ["好嗎？", "好。"]
     assert split_sentences([]) == []
+
+
+@pytest.mark.parametrize("first, second", [
+    ("ទៅ។", "ទៅ"),       # Khmer
+    ("ပါ။", "ပါ"),       # Burmese
+    ("ነው።", "ነው"),     # Amharic
+    ("конец.»", "да"),   # a closing guillemet after the period
+    ("Well…", "maybe"),  # tinyasr itself ends a sentence at an ellipsis
+])
+def test_split_sentences_knows_other_scripts_sentence_ends(first, second):
+    words = [Word(first, 0.0, 0.5, False), Word(second, 1.0, 1.5, False)]
+    assert [[word.text for word in sentence] for sentence in split_sentences(words)] == [[first], [second]]
 
 
 def test_transcribe_returns_one_segment_per_sentence(stub_tinyasr):

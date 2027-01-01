@@ -86,12 +86,15 @@ def supported_languages() -> list[str]:
 def resolve_model(language: str, model: str | None = None) -> str:
     """The model to load for ``language``: the one given, or the one that has the language.
 
-    A model given by the user (an ID or a local .tzf file) is returned as is; its
+    A model ID names its languages, so one given without the language is refused
+    here, before anything is downloaded. A local .tzf file is returned as is; its
     languages are only known once it is loaded.
     """
-    if model is not None:
-        return model
     plain = plain_language(language)
+    if model is not None:
+        if model in TINYASR_MODEL_IDS and plain not in model.split("-"):
+            raise UnsupportedLanguageError(language, model.split("-"), BACKEND_NAME, model)
+        return model
     candidates = [model_id for model_id in TINYASR_MODEL_IDS if plain in model_id.split("-")]
     if not candidates:
         raise UnsupportedLanguageError(language, supported_languages(), BACKEND_NAME)

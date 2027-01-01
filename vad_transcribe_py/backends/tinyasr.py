@@ -45,8 +45,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_SENTENCE_END = (".", "?", "!", "。", "？", "！", "؟", "۔", "।", "॥", "։")
-_CLOSING_MARKS = "\"'”’」』）)】》"
+_SENTENCE_END = (".", "?", "!", "…", "。", "？", "！", "؟", "۔", "।", "॥", "։", "។", "။", "።")
+_CLOSING_MARKS = "\"'”’»」』）)】》"
 
 
 def match_language(
@@ -71,9 +71,12 @@ def match_language(
     return variants[0]
 
 
-def _is_wide(char: str) -> bool:
-    """Whether ``char`` belongs to a script written without spaces (CJK and its punctuation)."""
-    return unicodedata.east_asian_width(char) in ("W", "F")
+def _is_unspaced(char: str) -> bool:
+    """Whether ``char`` belongs to a script written without spaces: Chinese, Japanese and their punctuation.
+
+    Korean is as wide but puts spaces between words, so Hangul does not count.
+    """
+    return unicodedata.east_asian_width(char) in ("W", "F") and not unicodedata.name(char, "").startswith("HANGUL")
 
 
 def join_words(words: list[Word]) -> str:
@@ -82,10 +85,10 @@ def join_words(words: list[Word]) -> str:
 
 
 def join_lines(lines: list[str]) -> str:
-    """Join lines into one text: with a space, or with nothing where either side is CJK."""
+    """Join lines into one text: with a space, or with nothing where either side is Chinese or Japanese."""
     text = ""
     for line in lines:
-        if text and line and not (_is_wide(text[-1]) or _is_wide(line[0])):
+        if text and line and not (_is_unspaced(text[-1]) or _is_unspaced(line[0])):
             text += " "
         text += line
     return text
