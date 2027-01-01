@@ -94,8 +94,42 @@ def test_whisper_language_depends_on_the_model():
         _resolve_whisper_language("yue", "small", WHISPER_SMALL)
     # This fine-tune writes Cantonese under the zh code.
     assert _resolve_whisper_language("yue", "alvanlii/whisper-small-cantonese", WHISPER_SMALL) == "zh"
-    # A model that does not list its languages cannot be checked.
-    assert _resolve_whisper_language("yue", "some/model", None) == "yue"
+
+
+@pytest.mark.parametrize("generation_config", [None, SimpleNamespace(is_multilingual=True)])
+def test_whisper_model_without_a_language_list_rejects_any_language(generation_config):
+    # Transformers would reject the language too, but only after loading the weights.
+    with pytest.raises(ValueError, match="some/model does not list its languages"):
+        _resolve_whisper_language("en", "some/model", generation_config)
+    assert _resolve_whisper_language(None, "some/model", generation_config) is None
+
+
+def test_whisper_wrong_model_name_is_not_reported_as_a_language_error(monkeypatch):
+    def missing(_model):
+        raise OSError("no such model")
+
+    monkeypatch.setattr("transformers.GenerationConfig.from_pretrained", missing)
+    monkeypatch.setattr("transformers.AutoConfig.from_pretrained", missing)
+    with pytest.raises(OSError, match="no such model"):
+        create_transcriber("en", model="no/such-model")
+
+
+@pytest.mark.parametrize("source", [["--file", "a.wav"], ["--stdin"]])
+def test_cli_checks_the_language_before_loading_the_singing_detector(source, monkeypatch, caplog):
+    def fail(**_kwargs):
+        raise AssertionError("singing detector must not load for an unsupported language")
+
+    monkeypatch.setattr(cli, "validate_audio_source", lambda _source: None)
+    monkeypatch.setattr("vad_transcribe_py.singing_detector.SingingDetector", fail)
+    monkeypatch.setattr(sys, "argv", [
+        "vad-transcribe-py", "transcribe", *source, "--backend", "moonshine", "--language", "yue", "--flag-singing",
+    ])
+
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main()
+
+    assert exit_info.value.code == 1
+    assert "Language 'yue' is not supported by the moonshine backend" in caplog.records[-1].getMessage()
 
 
 def test_whisper_english_only_model_accepts_only_english():

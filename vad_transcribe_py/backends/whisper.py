@@ -83,7 +83,11 @@ def _resolve_whisper_language(language: str | None, model: str, generation_confi
         return None
     lang_to_id = getattr(generation_config, "lang_to_id", None)
     if not lang_to_id:
-        return code  # the model does not list its languages
+        # Transformers rejects any language for these models, but only once it generates.
+        raise ValueError(
+            f"Whisper model {model} does not list its languages (no lang_to_id in its "
+            "generation_config.json), so --language cannot be used with it."
+        )
     return resolve_language(code, [token.strip("<|>") for token in lang_to_id], 'whisper', model)
 
 
@@ -134,7 +138,7 @@ class WhisperBackend(TranscriberBase):
     def _load_whisper(self) -> None:
         """Load Whisper model via HuggingFace Transformers pipeline."""
         try:
-            from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor, GenerationConfig, pipeline
+            from transformers import AutoConfig, AutoModelForSpeechSeq2Seq, AutoProcessor, GenerationConfig, pipeline
         except ImportError:
             raise ImportError(
                 "transformers is not installed. "
@@ -149,7 +153,8 @@ class WhisperBackend(TranscriberBase):
         try:
             generation_config = GenerationConfig.from_pretrained(model_id)
         except OSError:
-            generation_config = None  # no generation_config.json; a wrong model name fails below
+            AutoConfig.from_pretrained(model_id)  # a wrong model name fails here with its own error
+            generation_config = None  # the model has no generation_config.json
         self.language = _resolve_whisper_language(self.language, self.model, generation_config)
 
         model = AutoModelForSpeechSeq2Seq.from_pretrained(

@@ -1103,22 +1103,27 @@ def main():
                 if num_threads is not None:
                     logger.info("Using %d thread(s)", num_threads)
 
+                if args.file is not None:
+                    validate_audio_source(args.file)
+
+                transcriber = create_transcriber(
+                    args.language, args.model, args.backend,
+                    args.chinese_conversion,
+                    num_threads=num_threads,
+                    condition=False if args.no_condition else None,
+                    sub_timestamps=not args.no_sub_timestamps,
+                    device=args.device,
+                    transcript_mode=args.transcript_mode,
+                )
+
+                # Loaded after the transcriber, which rejects an unsupported language first.
                 singing_detector = None
                 if args.flag_singing:
                     from vad_transcribe_py.singing_detector import SingingDetector
                     singing_detector = SingingDetector(device=args.device)
 
-                # Handle stdin mode separately (no validation, always VAD, always stdout)
+                # Handle stdin mode separately (always VAD, always stdout)
                 if getattr(args, 'stdin', False):
-                    transcriber = create_transcriber(
-                        args.language, args.model, args.backend,
-                        args.chinese_conversion,
-                        num_threads=num_threads,
-                        condition=False if args.no_condition else None,
-                        sub_timestamps=not args.no_sub_timestamps,
-                        device=args.device,
-                        transcript_mode=args.transcript_mode,
-                    )
                     try:
                         segment_count = stream_transcribe_stdin_with_vad(
                             transcriber,
@@ -1138,17 +1143,6 @@ def main():
                 else:
                     # File mode
                     audio_source = args.file
-                    validate_audio_source(audio_source)
-
-                    transcriber = create_transcriber(
-                        args.language, args.model, args.backend,
-                        args.chinese_conversion,
-                        num_threads=num_threads,
-                        condition=False if args.no_condition else None,
-                        sub_timestamps=not args.no_sub_timestamps,
-                        device=args.device,
-                        transcript_mode=args.transcript_mode,
-                    )
 
                     # Determine output destination
                     if args.output:
