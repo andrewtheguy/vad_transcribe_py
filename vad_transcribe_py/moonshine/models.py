@@ -1,6 +1,7 @@
 """Model registry and constants for Moonshine ONNX models.
 
-Trimmed to English (streaming), Chinese and Spanish (non-streaming).
+Trimmed to English, Chinese and Spanish. Chinese and Spanish have streaming
+models only: upstream deprecated their non-streaming ones.
 """
 
 from enum import IntEnum
@@ -64,7 +65,17 @@ def _moonshine_model(
         "soft_max_speech_seconds": MOONSHINE_STREAMING_SOFT_LIMIT_SECONDS if is_streaming else MOONSHINE_NON_STREAMING_SOFT_LIMIT_SECONDS,
     }
 
-# https://github.com/moonshine-ai/moonshine/blob/main/python/src/moonshine_voice/download.py for more
+# Streaming weights live in dated directories: upstream publishes re-quantized
+# weights in a new directory instead of overwriting, so each language moves on
+# its own. The model cache is keyed by URL, so a new directory is a new download.
+# Upstream list:
+# https://github.com/moonshine-ai/moonshine/blob/main/core/moonshine-model-catalog.cpp
+_CDN = "https://download.moonshine.ai/model"
+_EN_STREAMING_DIR = "quantized_26_11_02"
+_ZH_STREAMING_DIR = "quantized_26_08_24"
+_ES_STREAMING_DIR = "quantized_26_08_24"
+
+# The first model of a language is its default, except English (DEFAULT_MODEL).
 MODEL_INFO: dict[str, _LanguageInfo] = {
     "en": {
         "english_name": "English",
@@ -72,27 +83,27 @@ MODEL_INFO: dict[str, _LanguageInfo] = {
             _moonshine_model(
                 "medium-streaming-en",
                 ModelArch.MEDIUM_STREAMING,
-                "https://download.moonshine.ai/model/medium-streaming-en/quantized",
+                f"{_CDN}/medium-streaming-en/{_EN_STREAMING_DIR}",
             ),
             _moonshine_model(
                 "small-streaming-en",
                 ModelArch.SMALL_STREAMING,
-                "https://download.moonshine.ai/model/small-streaming-en/quantized",
+                f"{_CDN}/small-streaming-en/{_EN_STREAMING_DIR}",
             ),
             _moonshine_model(
                 "base-en",
                 ModelArch.BASE,
-                "https://download.moonshine.ai/model/base-en/quantized/base-en",
+                f"{_CDN}/base-en/quantized/base-en",
             ),
             _moonshine_model(
                 "tiny-streaming-en",
                 ModelArch.TINY_STREAMING,
-                "https://download.moonshine.ai/model/tiny-streaming-en/quantized",
+                f"{_CDN}/tiny-streaming-en/{_EN_STREAMING_DIR}",
             ),
             _moonshine_model(
                 "tiny-en",
                 ModelArch.TINY,
-                "https://download.moonshine.ai/model/tiny-en/quantized/tiny-en",
+                f"{_CDN}/tiny-en/quantized/tiny-en",
             ),
         ],
     },
@@ -100,14 +111,9 @@ MODEL_INFO: dict[str, _LanguageInfo] = {
         "english_name": "Chinese",
         "models": [
             _moonshine_model(
-                "base-zh",
-                ModelArch.BASE,
-                "https://download.moonshine.ai/model/base-zh/quantized/base-zh",
-            ),
-            _moonshine_model(
-                "tiny-zh",
-                ModelArch.TINY,
-                "https://download.moonshine.ai/model/tiny-zh/quantized/tiny-zh",
+                "tiny-streaming-zh",
+                ModelArch.TINY_STREAMING,
+                f"{_CDN}/tiny-streaming-zh/{_ZH_STREAMING_DIR}",
             ),
         ],
     },
@@ -115,9 +121,14 @@ MODEL_INFO: dict[str, _LanguageInfo] = {
         "english_name": "Spanish",
         "models": [
             _moonshine_model(
-                "base-es",
-                ModelArch.BASE,
-                "https://download.moonshine.ai/model/base-es/quantized/base-es",
+                "small-streaming-es",
+                ModelArch.SMALL_STREAMING,
+                f"{_CDN}/small-streaming-es/{_ES_STREAMING_DIR}",
+            ),
+            _moonshine_model(
+                "tiny-streaming-es",
+                ModelArch.TINY_STREAMING,
+                f"{_CDN}/tiny-streaming-es/{_ES_STREAMING_DIR}",
             ),
         ],
     },

@@ -59,12 +59,17 @@ class MoonshineBackend(TranscriberBase):
         self._soft_limit_seconds = soft_limit
 
         logger.info("Loading %s model...", name)
-        model_dir = download_model(language, arch, url)
+        model_dir = download_model(arch, url)
 
         # Max tokens = audio_samples * token_limit_factor. Streaming models produce
-        # ~6.5 tokens/sec, non-streaming ~13 tokens/sec. Dividing by SAMPLE_RATE
-        # converts from per-second to per-sample. (Source: moonshine-ai/moonshine)
-        token_limit_factor = 6.5 / SAMPLE_RATE if is_streaming else 13 / SAMPLE_RATE
+        # ~6.5 tokens/sec, non-streaming ~13 tokens/sec. Languages not written in
+        # the Latin alphabet take about twice the tokens, so upstream says to allow
+        # 13 tokens/sec for them on streaming models too. Dividing by SAMPLE_RATE
+        # converts from per-second to per-sample. (Source: moonshine-ai/moonshine,
+        # docs/models/available-models.md)
+        non_latin = self.language == 'zh'
+        tokens_per_second = 6.5 if is_streaming and not non_latin else 13
+        token_limit_factor = tokens_per_second / SAMPLE_RATE
         strip_cjk_spaces = self.language in ('zh', 'ja', 'ko')
 
         self._moonshine_transcriber = Transcriber(
