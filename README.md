@@ -42,21 +42,25 @@ sudo apt install ffmpeg
 
 ### Installation
 
+Run a release straight from GitHub without installing anything (needs `git`):
+
+```bash
+uvx --python 3.14 --from "git+https://github.com/andrewtheguy/vad_transcribe_py@VERSION" vad-transcribe-py transcribe --file audio.wav --language en
+```
+
+Replace `VERSION` with a tag from the [releases page](https://github.com/andrewtheguy/vad_transcribe_py/releases).
+
 To install globally and run `vad-transcribe-py` directly:
 
 ```bash
-# From GitHub Pages index (recommended)
-uv tool install --extra-index-url https://andrewtheguy.github.io/vad_transcribe_py/simple/ 'vad-transcribe-py==VERSION'
-
-# From GitHub release wheel directly
-uv tool install "vad-transcribe-py @ https://github.com/andrewtheguy/vad_transcribe_py/releases/download/VERSION/vad_transcribe_py-VERSION-py3-none-any.whl"
-
-# Or from GitHub source directly
-uv tool install "vad-transcribe-py @ git+https://github.com/andrewtheguy/vad_transcribe_py.git@(ref, tag or branch)"
+# From a release tag (or any ref or branch)
+uv tool install --python 3.14 "vad-transcribe-py @ git+https://github.com/andrewtheguy/vad_transcribe_py@VERSION"
 
 # Or from local clone
 uv tool install "."
 ```
+
+Install from the repository, not from a release's wheel file: three dependencies (`vad_rust`, `qwencandle`, `tinyasr_py`) are published on their own GitHub releases and not on PyPI, and only the repository's `pyproject.toml` says where to find them.
 
 After installation:
 
