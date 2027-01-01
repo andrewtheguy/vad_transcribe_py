@@ -32,14 +32,11 @@ class TestGetWindowSizeSamples:
         assert get_window_size_samples() == 512
         assert get_window_size_samples(16000) == 512
 
-    def test_8khz(self):
-        """Test 8kHz sample rate returns 256 samples."""
-        assert get_window_size_samples(8000) == 256
-
-    def test_other_sample_rates(self):
-        """Test other sample rates return 256 samples."""
-        assert get_window_size_samples(44100) == 256
-        assert get_window_size_samples(48000) == 256
+    @pytest.mark.parametrize("sample_rate", [8000, 44100, 48000])
+    def test_other_sample_rates_are_refused(self, sample_rate):
+        """The VAD model takes 16 kHz audio only."""
+        with pytest.raises(ValueError, match="16000 Hz audio only"):
+            get_window_size_samples(sample_rate)
 
 
 class TestAudioSegment:
@@ -127,6 +124,19 @@ class TestSpeechDetector:
 
         with pytest.raises(ValueError, match="Audio length.*does not match window size"):
             detector.process_window(wrong_size_audio, 0.0)
+
+    def test_non_contiguous_window(self, detector):
+        """A window that is a strided view, such as one channel of stereo audio, is accepted."""
+        rng = np.random.default_rng(0)
+        stereo = rng.uniform(-0.1, 0.1, (detector._window_size_samples, 2)).astype(np.float32)
+        channel = stereo[:, 0]
+        assert not channel.flags.c_contiguous
+
+        detector.process_window(channel, 0.0)
+
+        detector.reset()
+        expected = SpeechDetector()._speech_probability(np.ascontiguousarray(channel))
+        assert detector._speech_probability(channel) == expected
 
     def test_single_non_speech_window(self, detector, mock_segment_callback):
         """Test processing a single non-speech window."""
@@ -217,19 +227,24 @@ class TestSpeechDetector:
     def test_custom_parameters(self):
         """Test SpeechDetector with custom parameters."""
         detector = SpeechDetector(
-            sample_rate=8000,
+            sample_rate=16000,
             min_speech_seconds=1.0,
             soft_limit_seconds=30.0,
             speech_threshold=0.7,
             look_back_seconds=0.5,
         )
 
-        assert detector.sample_rate == 8000
+        assert detector.sample_rate == 16000
         assert detector.min_speech_seconds == 1.0
         assert detector.soft_limit_seconds == 30.0
         assert detector.speech_threshold == 0.7
         assert detector.look_back_seconds == 0.5
-        assert detector._window_size_samples == 256  # 8kHz uses 256 samples
+        assert detector._window_size_samples == 512
+
+    def test_other_sample_rate_is_refused(self):
+        """The VAD model takes 16 kHz audio only."""
+        with pytest.raises(ValueError, match="16000 Hz audio only"):
+            SpeechDetector(sample_rate=8000)
 
     def test_segment_callback_invocation(self, mock_segment_callback):
         """Test that callback is invoked when provided."""
