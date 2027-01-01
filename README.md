@@ -4,6 +4,7 @@
 
 - [Whisper](https://huggingface.co/openai/whisper-large-v3-turbo) (default, `--backend whisper`) - OpenAI's Whisper large-v3-turbo via HuggingFace Transformers, multilingual ASR. Default model: `large-v3-turbo` (`--model` takes other Whisper model names, HF repo IDs, or a local directory)
 - [Moonshine](https://github.com/usefulsensors/moonshine) (`--backend moonshine`) - Fast ONNX-based streaming ASR models for English, Chinese and Spanish. Auto-downloaded on first use. Requires `--language`; the model is auto-selected (`small-streaming` for English and Spanish, `tiny-streaming` for Chinese).
+- [tinyasr](https://github.com/dkaraush/tinyasr) (`--backend tinyasr`) - Small int4 Zipformer models (~30-38 MiB each) that run on the CPU, far faster than real time, for 75 languages and script variants including Mandarin and Cantonese. Upstream is a Rust library with no Python package, so this backend uses [tinyasr_py](https://github.com/andrewtheguy/tinyasr_py/releases/tag/v0.0.1), a thin PyO3 module over its Rust core. Requires `--language`, which selects the model (`zh` → `zh`, `yue` → `yue`, `en` → `en-ru-uk`). Auto-downloaded on first use. It times every word, so each VAD segment is split into sentences with their own timestamps.
 - [Qwen3-ASR (Rust)](https://github.com/andrewtheguy/qwencandle/releases/tag/v0.0.14) (`--backend qwen-asr-rs`) - Qwen3-ASR via qwencandle Rust bindings (PyO3), supports CPU/Metal/CUDA. On Linux x86_64 its CUDA build (`+cu130`) is installed, which runs on the CPU when there is no NVIDIA GPU. `--model` is optional (qwencandle's default when omitted) and also accepts a local directory or GGUF file
 - [Qwen3-ASR (MLX)](https://huggingface.co/mlx-community/Qwen3-ASR-0.6B-bf16) (`--backend qwen-asr-mlx`) - Qwen3-ASR via [mlx-audio](https://github.com/Blaizzy/mlx-audio) on Apple Silicon (Metal). Default model: `mlx-community/Qwen3-ASR-0.6B-bf16` (best accuracy per published WER benchmark)
 - [Nemotron ASR](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b) (`--backend nemotron-asr`) - NVIDIA Nemotron 3.5 ASR (0.6B cache-aware FastConformer RNNT) via HuggingFace Transformers. Default model: `nvidia/nemotron-3.5-asr-streaming-0.6b`. Non-autoregressive, so it handles long VAD segments without hallucination loops. Segments longer than the model's ~400s input cap are decoded Whisper-style in overlapping 300s windows that each end at a sentence boundary, so VAD only has to drop long silences
@@ -13,7 +14,7 @@
 
 - **Streaming Audio Processing**: Audio is streamed from ffmpeg - never loads full file into memory
 - **Smart Voice Detection**: Uses Silero VAD to detect speech segments
-- **Flexible Backend Selection**: Choose between Whisper (default), Moonshine, Qwen3-ASR (Rust/MLX), Nemotron ASR, or Cohere Transcribe backends
+- **Flexible Backend Selection**: Choose between Whisper (default), Moonshine, tinyasr, Qwen3-ASR (Rust/MLX), Nemotron ASR, or Cohere Transcribe backends
 - **File Transcription**: Process audio files to JSON transcripts
 - **Split Mode**: Save detected speech segments as Opus files
 - **Multi-language Support**: Supports all languages available in OpenAI Whisper models; a language the chosen backend or model lacks is rejected before the model loads
@@ -104,14 +105,14 @@ vad-transcribe-py transcribe (--file PATH | --stdin) [OPTIONS]
 - `--file PATH`: Path to audio file (mutually exclusive with --stdin)
 - `--stdin`: Read WAV audio (mono, 16kHz) from stdin (mutually exclusive with --file). Accepts 16-bit PCM, 32-bit PCM, or 32-bit float WAV. Always uses VAD, always outputs JSONL to stdout.
 - `--output PATH`: Output path for JSONL transcript (default: stdout)
-- `--language LANG`: Language code for transcription (required for moonshine, optional for other backends which auto-detect when omitted)
-- `--model MODEL`: Model name (auto-selected if omitted). Defaults: `large-v3-turbo` → `openai/whisper-large-v3-turbo` (whisper), `mlx-community/Qwen3-ASR-0.6B-bf16` (qwen-asr-mlx), `nvidia/nemotron-3.5-asr-streaming-0.6b` (nemotron-asr), `CohereLabs/cohere-transcribe-2.0` (cohere-transcribe); moonshine picks `small-streaming` for English and Spanish and `tiny-streaming` for Chinese. Its other models are `medium-streaming` and `tiny-streaming` for English, and `tiny-streaming` for Spanish.
+- `--language LANG`: Language code for transcription (required for moonshine and tinyasr, optional for other backends which auto-detect when omitted)
+- `--model MODEL`: Model name (auto-selected if omitted). Defaults: `large-v3-turbo` → `openai/whisper-large-v3-turbo` (whisper), `mlx-community/Qwen3-ASR-0.6B-bf16` (qwen-asr-mlx), `nvidia/nemotron-3.5-asr-streaming-0.6b` (nemotron-asr), `CohereLabs/cohere-transcribe-2.0` (cohere-transcribe); moonshine picks `small-streaming` for English and Spanish and `tiny-streaming` for Chinese. Its other models are `medium-streaming` and `tiny-streaming` for English, and `tiny-streaming` for Spanish. tinyasr picks the model that has the language (`en-ru-uk` for English, which four models have); `--model` takes another model ID such as `en-es-it-pt`, or a local `.tzf` / `.tzf.gz` file.
     - **Local directory paths** are accepted by **whisper**, **qwen-asr-rs**, **nemotron-asr**, and **cohere-transcribe**.
     - **GGUF files** are accepted only by **qwen-asr-rs** (qwencandle resolves the format from the path).
-- `--backend {whisper, moonshine, qwen-asr-rs, qwen-asr-mlx, nemotron-asr, cohere-transcribe}`: Transcription backend (default: `whisper`).
+- `--backend {whisper, moonshine, qwen-asr-rs, qwen-asr-mlx, nemotron-asr, cohere-transcribe, tinyasr}`: Transcription backend (default: `whisper`).
 - `--chinese-conversion {none, simplified, traditional}`: Chinese character conversion for zh/yue languages (default: none)
-- `--threads N`: Number of CPU threads for inference (default: `min(2, cpu_count)` for moonshine, none for other backends). For qwen-asr-rs, sets the `RAYON_NUM_THREADS` environment variable. Ignored by qwen-asr-mlx.
-- `--device {cpu, mps, metal, cuda}`: Device for whisper, qwen-asr-rs, nemotron-asr, and cohere-transcribe backends (default: auto-detect cuda > mps > cpu). Not supported by moonshine. The qwen-asr-mlx backend always uses Metal and ignores this flag.
+- `--threads N`: Number of CPU threads for inference (default: `min(2, cpu_count)` for moonshine, `min(4, cpu_count)` for tinyasr, none for other backends). For qwen-asr-rs, sets the `RAYON_NUM_THREADS` environment variable. Ignored by qwen-asr-mlx.
+- `--device {cpu, mps, metal, cuda}`: Device for whisper, qwen-asr-rs, nemotron-asr, and cohere-transcribe backends (default: auto-detect cuda > mps > cpu). Not supported by moonshine or tinyasr, which run on the CPU. The qwen-asr-mlx backend always uses Metal and ignores this flag.
 - `--no-condition`: Disable conditioning on previous segment output (whisper, qwen-asr-rs, and qwen-asr-mlx backends; ignored by nemotron-asr and cohere-transcribe, which do not support conditioning)
 - `--no-sub-timestamps`: Disable sub-sentence timestamp splitting (whisper, nemotron-asr, and cohere-transcribe backends)
 - `--transcript-mode {verbatim, clean}`: Transcript style for the cohere-transcribe backend (default: `verbatim`, which keeps fillers such as "uh" and repeated words; `clean` leaves them out). Rejected for other backends
@@ -120,7 +121,7 @@ vad-transcribe-py transcribe (--file PATH | --stdin) [OPTIONS]
 - `--singing-threshold FLOAT`: Singing probability 0.0-1.0 at which `--flag-singing` starts a singing range (default: 0.5)
 - `--singing-hold-threshold FLOAT`: Singing probability 0.0-1.0 a singing range needs to stay open, at most `--singing-threshold` (default: 0.4)
 
-VAD soft/hard limits are set automatically per backend (Whisper: 6s soft / 60s hard — drops to 30s hard with `--no-sub-timestamps`, Moonshine: 6s / 30s, Qwen3-ASR Rust/MLX: 30s / 60s, Cohere Transcribe: 6s / 30s, Nemotron ASR: 1500s / 1800s). A segment ends at a 2s silence; short pauses are merged in, so segments grow across sentences. If a segment reaches the hard limit, it is cut WhisperX-style at the longest pause between the soft and hard limit (or at the lowest speech-probability point if there is no pause), and the remaining audio carries over into the next segment. Nemotron ASR does not rely on the VAD cut: it splits long segments itself at sentence boundaries (see below). Its segments end only at a 4s silence (quiet speech can score as silence for a couple of seconds), and its 30-minute hard limit only bounds buffered audio and output latency. Apart from `--speech-threshold`, use the `split` command for manual VAD tuning.
+VAD soft/hard limits are set automatically per backend (Whisper: 6s soft / 60s hard — drops to 30s hard with `--no-sub-timestamps`, Moonshine: 6s / 30s, tinyasr: 6s / 20s, Qwen3-ASR Rust/MLX: 30s / 60s, Cohere Transcribe: 6s / 30s, Nemotron ASR: 1500s / 1800s). A segment ends at a 2s silence; short pauses are merged in, so segments grow across sentences. If a segment reaches the hard limit, it is cut WhisperX-style at the longest pause between the soft and hard limit (or at the lowest speech-probability point if there is no pause), and the remaining audio carries over into the next segment. Nemotron ASR does not rely on the VAD cut: it splits long segments itself at sentence boundaries (see below). Its segments end only at a 4s silence (quiet speech can score as silence for a couple of seconds), and its 30-minute hard limit only bounds buffered audio and output latency. Apart from `--speech-threshold`, use the `split` command for manual VAD tuning.
 
 ### Transcribe Examples
 
@@ -164,6 +165,18 @@ uv run vad-transcribe-py transcribe --file audio.wav --backend moonshine --langu
 
 # Or specify model explicitly
 uv run vad-transcribe-py transcribe --file audio.wav --backend moonshine --model tiny-streaming --language en
+```
+
+**Use tinyasr backend (the language selects the model, downloaded on first use):**
+```bash
+# Mandarin, written in Traditional characters by the model's own Traditional variant
+uv run vad-transcribe-py transcribe --file audio.wav --backend tinyasr --language zh --chinese-conversion traditional
+
+# Cantonese
+uv run vad-transcribe-py transcribe --file audio.wav --backend tinyasr --language yue
+
+# English — uses the en-ru-uk model by default; name another model that has English
+uv run vad-transcribe-py transcribe --file audio.wav --backend tinyasr --language en --model en-es-it-pt
 ```
 
 **Use Qwen3-ASR backend (auto-detects language when --language is omitted):**
@@ -339,10 +352,11 @@ Language support varies by backend. A `--language` that the backend or model doe
 
 - **Whisper**: All languages available in OpenAI Whisper models, depending on `--model`: Cantonese (`yue`) needs `large-v3` or `large-v3-turbo` (the default), and the English-only models (`small.en`, …) accept only `en`
 - **Moonshine**: English (`en`), Chinese (`zh`), Spanish (`es`)
+- **tinyasr**: 75 languages and script variants across 38 models, including `en`, `zh`, `yue`, `es`, `ja`, `ko`, `vi`, `ar`, `ru`, `fr`, `de`; an unsupported code lists them all. A model's own variant codes are accepted too (`zh-Hans`, `zh-Hant`, `uz-Cyrl`, …); plain `zh` gives Simplified, or Traditional with `--chinese-conversion traditional`
 - **Qwen3-ASR (Rust) / Qwen3-ASR (MLX)**: 30 languages — `zh`, `en`, `yue`, `ar`, `de`, `fr`, `es`, `pt`, `id`, `it`, `ko`, `ru`, `th`, `vi`, `ja`, `tr`, `hi`, `ms`, `nl`, `sv`, `da`, `fi`, `pl`, `cs`, `fil`, `fa`, `el`, `ro`, `hu`, `mk`
 - **Nemotron ASR**: Accepts the model's locale keys (`en`, `en-US`, `de-DE`, …) and bare codes such as `zh`/`ja` (mapped to the first matching locale); omit `--language` for automatic detection. Production-quality for ~30 of its 40 locales — see the model card
 
-- **Cohere Transcribe**: 14 languages — `ar`, `de`, `el`, `en`, `es`, `fr`, `it`, `ja`, `ko`, `nl`, `pl`, `pt`, `vi`, `zh` (Mandarin); omit `--language` for automatic detection. **Cantonese is not supported**: `--language yue` (also `zh-HK`, `zh-yue`) is rejected instead of being transcribed as Mandarin. With `--language` omitted, Cantonese audio is not detected and comes out as wrong Mandarin text, so use whisper, qwen-asr-rs, or qwen-asr-mlx for Cantonese
+- **Cohere Transcribe**: 14 languages — `ar`, `de`, `el`, `en`, `es`, `fr`, `it`, `ja`, `ko`, `nl`, `pl`, `pt`, `vi`, `zh` (Mandarin); omit `--language` for automatic detection. **Cantonese is not supported**: `--language yue` (also `zh-HK`, `zh-yue`) is rejected instead of being transcribed as Mandarin. With `--language` omitted, Cantonese audio is not detected and comes out as wrong Mandarin text, so use whisper, qwen-asr-rs, qwen-asr-mlx, or tinyasr for Cantonese
 
 **Chinese Character Conversion:** For Chinese language codes (`zh` and `yue`), you can optionally convert characters using `--chinese-conversion`:
 - `none` (default): No conversion, output as-is from Whisper
@@ -355,10 +369,11 @@ Conversion is powered by [zhconv-rs](https://github.com/Xmader/zhconv-rs).
 
 - **Whisper** backend: Best for multilingual transcription, 60-second hard limit per segment by default — HF Transformers does sequential long-form decoding by stitching 30s native windows internally when `return_timestamps=True`. Passing `--no-sub-timestamps` switches to single-window inference and the limit drops back to 30s.
 - **Moonshine** backend: Fast ONNX inference with streaming models (English, Chinese, Spanish), 30-second hard limit per segment
+- **tinyasr** backend: CPU only, about 50x real time on an Apple Silicon Mac with 4 threads (a 3-minute clip in under 4 s, model load included). 20-second hard limit per segment, which is what the model decodes in one pass
 - **Qwen3-ASR (Rust)** backend: 30-language support via qwencandle Rust bindings, supports CPU/Metal/CUDA via `--device`, 60-second hard limit per segment
 - **Qwen3-ASR (MLX)** backend: Same model via mlx-audio on Apple Silicon (Metal only, `--device` ignored). Default `mlx-community/Qwen3-ASR-0.6B-bf16` (2.29 % WER on LibriSpeech test-clean per published benchmark). 8-bit (`-8bit`) is near-lossless; 4-bit (`-4bit`) is fastest but with measurable WER loss.
 - **Cohere Transcribe** backend: Transformers-based Cohere Transcribe 2 inference, supports CPU/MPS/CUDA via `--device`. 30-second hard limit per segment, which is what the model takes in one pass: its processor would split longer audio at the quietest point of the last 5s, which can fall mid-sentence. Word timing needs `torchaudio` (installed by default) and is skipped with `--no-sub-timestamps`
-- Device auto-detected for torch-based backends (whisper, qwen-asr-rs, nemotron-asr, cohere-transcribe): CUDA > MPS > CPU. Override with `--device`. Moonshine uses ONNX runtime (CUDA or CPU).
+- Device auto-detected for torch-based backends (whisper, qwen-asr-rs, nemotron-asr, cohere-transcribe): CUDA > MPS > CPU. Override with `--device`. Moonshine uses ONNX runtime (CUDA or CPU). tinyasr runs on the CPU.
 - Larger Whisper models (e.g., `large-v3`) provide better accuracy but require more memory
 - Moonshine supports English, Chinese, and Spanish only
 
@@ -385,13 +400,14 @@ uv run pytest
 
 - Whisper: HuggingFace model files (~1-3GB depending on model size) - downloaded automatically on first use
 - Moonshine: ONNX model files (~30-270MB) - downloaded automatically from `download.moonshine.ai` on first use
+- tinyasr: one model file per language group (~30-38 MiB) plus a 2 MiB VAD file - downloaded automatically from a pinned commit of the upstream GitHub repository on first use, and kept only if the size and git hash match that commit's. Cached under the user cache folder (`TINYASR_CACHE` overrides it). `tinyasr_py` has wheels for macOS arm64, Linux x86_64 and arm64 (glibc 2.28 or newer) and Windows x64
 - Cohere Transcribe: HuggingFace model files for `CohereLabs/cohere-transcribe-2.0` (~4.3 GB on disk; ~0.9 GB for `CohereLabs/cohere-transcribe-2.0-nano`) - downloaded automatically on first use. Needs `transformers>=5.27.0`
 
 ## Known Limitations
 
 - File-based transcription only (no real-time/live transcription)
 - Live streams not supported (URLs must have fixed duration)
-- VAD enforces per-backend hard limits on segment duration by cutting at the best pause after the soft limit (60s Whisper / 30s with `--no-sub-timestamps`, 30s Moonshine, 60s Qwen3-ASR Rust/MLX, 30s Cohere Transcribe, 1800s Nemotron ASR — which decodes long segments in sentence-aligned 300s windows because the encoder caps offline input at ~400s)
+- VAD enforces per-backend hard limits on segment duration by cutting at the best pause after the soft limit (60s Whisper / 30s with `--no-sub-timestamps`, 30s Moonshine, 20s tinyasr, 60s Qwen3-ASR Rust/MLX, 30s Cohere Transcribe, 1800s Nemotron ASR — which decodes long segments in sentence-aligned 300s windows because the encoder caps offline input at ~400s)
 - No database persistence (outputs to JSONL files or Opus segments)
 - No web interface
 

@@ -4,7 +4,7 @@ from collections.abc import Collection
 
 # What people pass for Cantonese. Only "yue" is a code the backends accept.
 _CANTONESE_NAMES = ("yue", "zh-hk", "zh-yue", "cantonese")
-_CANTONESE_BACKENDS = "whisper (large-v3 or large-v3-turbo), qwen-asr-rs, or qwen-asr-mlx"
+_CANTONESE_BACKENDS = "whisper (large-v3 or large-v3-turbo), qwen-asr-rs, qwen-asr-mlx, or tinyasr"
 
 
 class UnsupportedLanguageError(ValueError):
@@ -21,6 +21,11 @@ class UnsupportedLanguageError(ValueError):
             else:
                 message += f" For Cantonese, use --language yue with a backend that supports it: {_CANTONESE_BACKENDS}."
         super().__init__(f"{message} Supported: {', '.join(supported)}.")
+
+
+def is_cantonese_alias(language: str) -> bool:
+    """Whether *language* is a name for Cantonese other than its code, "yue"."""
+    return language.lower() in _CANTONESE_NAMES and language.lower() != "yue"
 
 
 def resolve_language(

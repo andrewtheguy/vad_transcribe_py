@@ -3,6 +3,7 @@ from .moonshine import MoonshineBackend
 from .nemotron_asr import NemotronASRBackend
 from .qwen_asr_mlx import QwenASRMLXBackend
 from .qwen_rs import QwenASRRsBackend
+from .tinyasr import TinyASRBackend
 from .whisper import WhisperBackend
 
 __all__ = [
@@ -11,5 +12,6 @@ __all__ = [
     "NemotronASRBackend",
     "QwenASRMLXBackend",
     "QwenASRRsBackend",
+    "TinyASRBackend",
     "WhisperBackend",
 ]

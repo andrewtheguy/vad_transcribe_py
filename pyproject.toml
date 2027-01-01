@@ -1,6 +1,6 @@
 [project]
 name = "vad-transcribe-py"
-version = "0.0.13"
+version = "0.0.14"
 description = ""
 authors = [{ name = "Andrew Chen", email = "hello@andrewtheguy.com" }]
 requires-python = ">=3.14"
@@ -22,6 +22,7 @@ dependencies = [
     "qwencandle==0.0.14",
     "mlx-audio>=0.4.2; sys_platform == 'darwin'",
     "torchaudio>=2.11.1",
+    "tinyasr_py==0.0.1",
 ]
 
 [project.scripts]
@@ -48,7 +49,16 @@ url = "https://github.com/andrewtheguy/vad_rust/releases/expanded_assets/v0.0.4"
 format = "flat"
 explicit = true
 
+# tinyasr's Rust core behind PyO3. Like vad_rust, its wheels are on the GitHub
+# release itself, and the version is in the URL too: change both together.
+[[tool.uv.index]]
+name = "tinyasr-py"
+url = "https://github.com/andrewtheguy/tinyasr_py/releases/expanded_assets/v0.0.1"
+format = "flat"
+explicit = true
+
 [tool.uv.sources]
+tinyasr-py = { index = "tinyasr-py" }
 vad-rust = { index = "vad-rust" }
 qwencandle = [
     { index = "qwencandle-cu130", marker = "sys_platform == 'linux' and platform_machine == 'x86_64'" },

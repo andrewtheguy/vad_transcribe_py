@@ -113,11 +113,25 @@ jobs:
             echo '</body></html>'
           } > "_pages/simple/vad-rust/index.html"
 
+          # tinyasr_py is a dependency of the wheel too, and likewise on no other index.
+          TINYASR_PY_REPO="andrewtheguy/tinyasr_py"
+          mkdir -p "_pages/simple/tinyasr-py"
+          {
+            echo '<!DOCTYPE html><html><body>'
+            gh release list --repo "$TINYASR_PY_REPO" --limit 100 --exclude-drafts --json tagName --jq '.[].tagName' | while read -r tag; do
+              gh release view "$tag" --repo "$TINYASR_PY_REPO" --json assets --jq '.assets[] | select(.name | endswith(".whl") or endswith(".tar.gz")) | .name' | while read -r name; do
+                echo "<a href=\"https://github.com/${TINYASR_PY_REPO}/releases/download/${tag}/${name}\">${name}</a><br>"
+              done
+            done
+            echo '</body></html>'
+          } > "_pages/simple/tinyasr-py/index.html"
+
           cat > _pages/simple/index.html <<'HTML'
           <!DOCTYPE html><html><body>
           <a href="vad-transcribe-py/">vad-transcribe-py</a>
           <a href="qwencandle/">qwencandle</a>
           <a href="vad-rust/">vad-rust</a>
+          <a href="tinyasr-py/">tinyasr-py</a>
           </body></html>
           HTML
 

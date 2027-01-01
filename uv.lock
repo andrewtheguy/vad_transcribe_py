@@ -1383,6 +1383,20 @@ wheels = [
 ]
 
 [[package]]
+name = "tinyasr-py"
+version = "0.0.1"
+source = { registry = "https://github.com/andrewtheguy/tinyasr_py/releases/expanded_assets/v0.0.1" }
+dependencies = [
+    { name = "numpy" },
+]
+wheels = [
+    { url = "https://github.com/andrewtheguy/tinyasr_py/releases/download/v0.0.1/tinyasr_py-0.0.1-cp39-abi3-macosx_11_0_arm64.whl" },
+    { url = "https://github.com/andrewtheguy/tinyasr_py/releases/download/v0.0.1/tinyasr_py-0.0.1-cp39-abi3-manylinux_2_28_aarch64.whl" },
+    { url = "https://github.com/andrewtheguy/tinyasr_py/releases/download/v0.0.1/tinyasr_py-0.0.1-cp39-abi3-manylinux_2_28_x86_64.whl" },
+    { url = "https://github.com/andrewtheguy/tinyasr_py/releases/download/v0.0.1/tinyasr_py-0.0.1-cp39-abi3-win_amd64.whl" },
+]
+
+[[package]]
 name = "tokenizers"
 version = "0.23.3"
 source = { registry = "https://pypi.org/simple" }
@@ -1607,7 +1621,7 @@ wheels = [
 
 [[package]]
 name = "vad-transcribe-py"
-version = "0.0.13"
+version = "0.0.14"
 source = { editable = "." }
 dependencies = [
     { name = "accelerate" },
@@ -1622,6 +1636,7 @@ dependencies = [
     { name = "qwencandle", version = "0.0.14+cu130", source = { registry = "https://andrewtheguy.github.io/qwencandle/cu130/simple/" }, marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
     { name = "requests" },
     { name = "scipy" },
+    { name = "tinyasr-py" },
     { name = "torchaudio" },
     { name = "tqdm" },
     { name = "transformers" },
@@ -1650,6 +1665,7 @@ requires-dist = [
     { name = "qwencandle", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'", specifier = "==0.0.14", index = "https://andrewtheguy.github.io/qwencandle/cu130/simple/" },
     { name = "requests", specifier = ">=2.32" },
     { name = "scipy", specifier = ">=1.14.1,<2" },
+    { name = "tinyasr-py", specifier = "==0.0.1", index = "https://github.com/andrewtheguy/tinyasr_py/releases/expanded_assets/v0.0.1" },
     { name = "torchaudio", specifier = ">=2.11.1" },
     { name = "tqdm", specifier = ">=4.67.3" },
     { name = "transformers", specifier = ">=5.27.0" },

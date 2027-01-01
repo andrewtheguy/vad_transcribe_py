@@ -55,6 +55,16 @@ QWEN_ASR_SOFT_LIMIT_SECONDS = 30
 COHERE_TRANSCRIBE_HARD_LIMIT_SECONDS = 30
 COHERE_TRANSCRIBE_SOFT_LIMIT_SECONDS = 6.0
 
+# tinyasr backend limits.
+# Its file pass decodes at most 20s at a time (CAP in upstream's src/session.rs)
+# and cuts longer audio itself. Leaving the cut to it lost text: with 60s / 120s
+# limits, one of six 2-3 minute radio clips came out with 20s of speech missing
+# (Cantonese with English terms; measured 2026-12-31 with the 0.3.0 bindings),
+# and the other five scored about the same as with 20s. So VAD keeps segments within
+# one pass and cuts at the longest pause.
+TINYASR_HARD_LIMIT_SECONDS = 20
+TINYASR_SOFT_LIMIT_SECONDS = 6.0
+
 # Nemotron ASR backend limits.
 # The backend decodes long segments in Whisper-style seek windows that always
 # end at a sentence boundary, so VAD only needs to drop long silences. The hard
