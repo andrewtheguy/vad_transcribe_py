@@ -1,5 +1,12 @@
 """BinTokenizer format loader and token decoder."""
 
+import re
+
+# A SentencePiece byte-fallback piece: how a vocabulary spells one raw byte of a
+# character it has no token for. The Chinese and Spanish streaming vocabularies
+# have all 256 of them; an uncommon character arrives as its UTF-8 bytes.
+_BYTE_FALLBACK = re.compile(rb"<0x([0-9A-Fa-f]{2})>")
+
 
 def load_tokenizer(path: str) -> list[bytes]:
     """Load a BinTokenizer .bin file, returning list mapping token ID to bytes."""
@@ -37,6 +44,10 @@ def decode_tokens(token_ids: list[int], vocab: list[bytes]) -> str:
         if tid < 0 or tid >= len(vocab):
             continue
         tb = vocab[tid]
+        byte_fallback = _BYTE_FALLBACK.fullmatch(tb)
+        if byte_fallback:
+            parts.append(bytes([int(byte_fallback.group(1), 16)]))
+            continue
         # Skip special tokens like <pad>, <s>, </s>, <unk>
         if len(tb) >= 2 and tb[0:1] == b"<" and tb[-1:] == b">":
             continue

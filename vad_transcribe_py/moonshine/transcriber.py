@@ -202,7 +202,7 @@ class _NonStreamingEngine:
 
 
 # ---------------------------------------------------------------------------
-# Streaming transcriber (frontend + encoder + adapter + cross_kv + decoder_kv)
+# Streaming transcriber (frontend model + weights, encoder, adapter, cross_kv, decoder_kv)
 # ---------------------------------------------------------------------------
 
 
@@ -217,7 +217,8 @@ class _StreamingEngine:
         with open(config_path) as f:
             self.cfg = json.load(f)
 
-        self.frontend = _make_session(os.path.join(model_dir, "frontend.ort"), num_threads)
+        self.frontend = _make_session(os.path.join(model_dir, "frontend.model.ort"), num_threads)
+        self._frontend_weights = self._load_frontend_weights(model_dir, num_threads)
         self.encoder = _make_session(os.path.join(model_dir, "encoder.ort"), num_threads)
         self.adapter = _make_session(os.path.join(model_dir, "adapter.ort"), num_threads)
         self.cross_kv = _make_session(os.path.join(model_dir, "cross_kv.ort"), num_threads)
@@ -237,6 +238,7 @@ class _StreamingEngine:
 
         self._frontend_input_names = [
             inp.name for inp in self.frontend.get_inputs()
+            if inp.name not in self._frontend_weights
         ]
 
         dec_input_names = [inp.name for inp in self.decoder_kv.get_inputs()]
@@ -293,6 +295,23 @@ class _StreamingEngine:
 
         return decode_tokens(tokens, self.vocab)
 
+    def _load_frontend_weights(self, model_dir: str, num_threads: int | None) -> dict[str, np.ndarray]:
+        """Read the frontend's weights, which are published apart from its graph.
+
+        frontend.weights.ort takes no inputs and returns the weights as named
+        outputs; frontend.model.ort takes each of them as an input of that name.
+        """
+        session = _make_session(os.path.join(model_dir, "frontend.weights.ort"), num_threads)
+        names = [output.name for output in session.get_outputs()]
+        weights = dict(zip(names, _run_session(session, {})))
+        missing = set(weights) - {inp.name for inp in self.frontend.get_inputs()}
+        if not weights or missing:
+            raise RuntimeError(
+                f"frontend.weights.ort in {model_dir} does not match frontend.model.ort "
+                f"(weights the model does not take: {sorted(missing) or 'none, and none were found'})"
+            )
+        return weights
+
     def _run_frontend(self, audio: npt.NDArray[np.float32]) -> np.ndarray:
         sample_buffer = np.zeros((1, 79), dtype=np.float32)
         sample_len = np.array([0], dtype=np.int64)
@@ -304,7 +323,7 @@ class _StreamingEngine:
 
         audio_chunk = audio[np.newaxis, :].astype(np.float32)
 
-        feeds = {}
+        feeds: dict[str, Any] = dict(self._frontend_weights)
         for name in self._frontend_input_names:
             nl = name.lower()
             if "audio" in nl:

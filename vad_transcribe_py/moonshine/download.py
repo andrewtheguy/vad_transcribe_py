@@ -89,37 +89,36 @@ def _download_file(url: str, dest: Path, timeout: int = 30) -> Path:
     return dest
 
 
-def _get_components(arch: ModelArch, language: str) -> list[str]:
-    """Return the list of files to download for a given architecture."""
+def _get_components(arch: ModelArch) -> list[str]:
+    """Return the list of files to download for a given architecture.
+
+    The `*_with_attention.ort` decoders that English also publishes are left
+    out: they are only for word timestamps, which this backend does not produce.
+    """
     if arch in STREAMING_ARCHS:
-        components = [
+        return [
             "adapter.ort",
             "cross_kv.ort",
             "decoder_kv.ort",
             "encoder.ort",
-            "frontend.ort",
+            "frontend.model.ort",
+            "frontend.weights.ort",
             "streaming_config.json",
             "tokenizer.bin",
         ]
-        if language == "en":
-            components.append("decoder_kv_with_attention.ort")
-    else:
-        components = [
-            "encoder_model.ort",
-            "decoder_model_merged.ort",
-            "tokenizer.bin",
-        ]
-        if language == "en":
-            components.append("decoder_with_attention.ort")
-    return components
+    return [
+        "encoder_model.ort",
+        "decoder_model_merged.ort",
+        "tokenizer.bin",
+    ]
 
 
-def download_model(language: str, arch: ModelArch, download_url: str) -> str:
+def download_model(arch: ModelArch, download_url: str) -> str:
     """Download model files and return the local model directory path."""
     cache_dir = get_cache_dir()
     model_folder_name = download_url.replace("https://", "")
     root_model_path = cache_dir / model_folder_name
-    components = _get_components(arch, language)
+    components = _get_components(arch)
     for component in components:
         component_url = f"{download_url}/{component}"
         component_path = root_model_path / component
