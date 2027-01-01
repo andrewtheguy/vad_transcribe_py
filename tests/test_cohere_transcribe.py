@@ -100,8 +100,8 @@ def test_create_transcriber_cohere_rejects_unknown_transcript_mode(stub_cohere):
 
 
 def test_transcript_mode_is_cohere_only():
-    with pytest.raises(ValueError, match="transcript_mode is not supported by the glm-asr backend"):
-        audio_transcriber.create_transcriber("en", backend="glm-asr", transcript_mode="clean")
+    with pytest.raises(ValueError, match="transcript_mode is not supported by the whisper backend"):
+        audio_transcriber.create_transcriber("en", backend="whisper", transcript_mode="clean")
 
 
 def test_timed_pieces_keep_every_character():

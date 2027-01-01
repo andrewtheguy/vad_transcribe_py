@@ -33,12 +33,6 @@ WHISPER_HARD_LIMIT_SECONDS = 60
 WHISPER_HARD_LIMIT_NO_SUB_TIMESTAMPS_SECONDS = 30
 WHISPER_SOFT_LIMIT_SECONDS = 6.0
 
-# NVIDIA-hosted Whisper (Riva gRPC) backend limits.
-# Capped at 30s to stay comfortably under NVCF's 60s default request timeout
-# and to match Whisper's native 30s decoding window (no server-side chunking risk).
-NVIDIA_WHISPER_HARD_LIMIT_SECONDS = 30
-NVIDIA_WHISPER_SOFT_LIMIT_SECONDS = 6.0
-
 # Moonshine backend limits
 MOONSHINE_STREAMING_HARD_LIMIT_SECONDS = 60
 MOONSHINE_STREAMING_SOFT_LIMIT_SECONDS = 6.0
@@ -48,10 +42,6 @@ MOONSHINE_NON_STREAMING_SOFT_LIMIT_SECONDS = 6.0
 # Qwen backend limits
 QWEN_ASR_HARD_LIMIT_SECONDS = 60
 QWEN_ASR_SOFT_LIMIT_SECONDS = 30
-
-# GLM-ASR backend limits
-GLM_ASR_HARD_LIMIT_SECONDS = 60
-GLM_ASR_SOFT_LIMIT_SECONDS = 30
 
 # Cohere Transcribe backend limits.
 # The model takes up to 30s in one pass. Its processor splits anything longer

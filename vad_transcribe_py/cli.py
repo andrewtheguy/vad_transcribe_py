@@ -52,7 +52,7 @@ logger = logging.getLogger(__name__)
 
 TRANSCRIBE_BACKENDS = (
     'whisper', 'moonshine', 'qwen-asr-rs', 'qwen-asr-mlx',
-    'glm-asr', 'glm-asr-mlx', 'nemotron-asr', 'cohere-transcribe', 'nvidia-whisper',
+    'nemotron-asr', 'cohere-transcribe',
 )
 
 
@@ -990,22 +990,17 @@ def main():
                                         'cohere-transcribe has no Cantonese and rejects yue.')
     parser_transcribe.add_argument('--model', type=str, default=None,
                                    help='Model name (default: large-v3-turbo for whisper, '
-                                        'zai-org/GLM-ASR-Nano-2512 for glm-asr, '
                                         'mlx-community/Qwen3-ASR-0.6B-bf16 for qwen-asr-mlx, '
-                                        'mlx-community/GLM-ASR-Nano-2512-8bit for glm-asr-mlx, '
                                         'nvidia/nemotron-3.5-asr-streaming-0.6b for nemotron-asr, '
                                         'CohereLabs/cohere-transcribe-2.0 for cohere-transcribe, '
-                                        'auto-selected for moonshine, '
-                                        'ignored for nvidia-whisper). '
-                                        'Local directory paths are accepted by whisper, qwen-asr-rs, glm-asr, nemotron-asr, '
+                                        'auto-selected for moonshine). '
+                                        'Local directory paths are accepted by whisper, qwen-asr-rs, nemotron-asr, '
                                         'and cohere-transcribe. '
                                         'GGUF files are accepted only by qwen-asr-rs.')
     parser_transcribe.add_argument('--backend', type=str,
                                    choices=TRANSCRIBE_BACKENDS,
                                    default='whisper',
-                                   help='Transcription backend (default: whisper). '
-                                        'nvidia-whisper hits the hosted whisper-large-v3 endpoint at '
-                                        'build.nvidia.com and requires NVIDIA_API_KEY in .env.')
+                                   help='Transcription backend (default: whisper)')
     parser_transcribe.add_argument('--chinese-conversion', type=str,
                                    choices=['none', 'simplified', 'traditional'],
                                    default='none',
@@ -1028,11 +1023,10 @@ def main():
                                    help='Transcript style for the cohere-transcribe backend: verbatim (default) '
                                         'keeps fillers and repeated words, clean leaves them out.')
     parser_transcribe.add_argument('--device', type=str, default=None,
-                                   help='Device for whisper, qwen-asr-rs, glm-asr, nemotron-asr, and cohere-transcribe backends: '
+                                   help='Device for whisper, qwen-asr-rs, nemotron-asr, and cohere-transcribe backends: '
                                         'cpu, metal/mps, or cuda '
                                         '(default: auto-detect cuda > mps > cpu). '
-                                        'The qwen-asr-mlx and glm-asr-mlx backends always use Metal and ignore this flag. '
-                                        'The nvidia-whisper backend runs server-side and ignores this flag.')
+                                        'The qwen-asr-mlx backend always uses Metal and ignores this flag.')
     parser_transcribe.add_argument('--speech-threshold', type=speech_threshold_arg,
                                    default=DEFAULT_SPEECH_THRESHOLD,
                                    help='VAD speech detection threshold 0.0-1.0 '
