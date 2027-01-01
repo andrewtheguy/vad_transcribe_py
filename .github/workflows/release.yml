@@ -99,10 +99,25 @@ jobs:
             echo '</body></html>'
           } > "_pages/simple/qwencandle/index.html"
 
+          # vad_rust is a dependency of the wheel and is on no other index. Listed
+          # here, uv takes it from this index and never asks PyPI for the name.
+          VAD_RUST_REPO="andrewtheguy/vad_rust"
+          mkdir -p "_pages/simple/vad-rust"
+          {
+            echo '<!DOCTYPE html><html><body>'
+            gh release list --repo "$VAD_RUST_REPO" --limit 100 --exclude-drafts --json tagName --jq '.[].tagName' | while read -r tag; do
+              gh release view "$tag" --repo "$VAD_RUST_REPO" --json assets --jq '.assets[] | select(.name | endswith(".whl") or endswith(".tar.gz")) | .name' | while read -r name; do
+                echo "<a href=\"https://github.com/${VAD_RUST_REPO}/releases/download/${tag}/${name}\">${name}</a><br>"
+              done
+            done
+            echo '</body></html>'
+          } > "_pages/simple/vad-rust/index.html"
+
           cat > _pages/simple/index.html <<'HTML'
           <!DOCTYPE html><html><body>
           <a href="vad-transcribe-py/">vad-transcribe-py</a>
           <a href="qwencandle/">qwencandle</a>
+          <a href="vad-rust/">vad-rust</a>
           </body></html>
           HTML
 

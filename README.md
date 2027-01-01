@@ -27,6 +27,7 @@
 ### Prerequisites
 
 - Python 3.14+
+- On Linux, glibc 2.34 or newer (Debian 12, Ubuntu 22.04, RHEL 9), which the `vad_rust` wheel needs
 - [uv](https://docs.astral.sh/uv/) - Fast Python package manager
 - ffmpeg - Only needed for file-based operations (not required for stdin WAV input)
 
