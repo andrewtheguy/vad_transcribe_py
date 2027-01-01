@@ -32,6 +32,7 @@ def no_model_loading(monkeypatch):
         lambda _model: SimpleNamespace(prompt_dictionary=NEMOTRON_PROMPTS),
     )
     monkeypatch.setattr("vad_transcribe_py.moonshine.download_model", fail)
+    monkeypatch.setattr("vad_transcribe_py.backends.tinyasr.model_files", fail)
 
     mlx_utils = ModuleType("mlx_audio.stt.utils")
     mlx_utils.load_model = fail  # type: ignore[attr-defined]

@@ -4,7 +4,7 @@ from collections.abc import Collection
 
 # What people pass for Cantonese. Only "yue" is a code the backends accept.
 _CANTONESE_NAMES = ("yue", "zh-hk", "zh-yue", "cantonese")
-_CANTONESE_BACKENDS = "whisper (large-v3 or large-v3-turbo), qwen-asr-rs, or qwen-asr-mlx"
+_CANTONESE_BACKENDS = "whisper (large-v3 or large-v3-turbo), qwen-asr-rs, qwen-asr-mlx, or tinyasr"
 
 
 class UnsupportedLanguageError(ValueError):

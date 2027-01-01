@@ -288,6 +288,23 @@ def create_transcriber(
             device=device,
             sub_timestamps=sub_timestamps,
         )
+    elif backend == 'tinyasr':
+        from vad_transcribe_py.backends.tinyasr import TinyASRBackend
+
+        if not language:
+            raise ValueError("--language is required for the tinyasr backend")
+        if condition is True:
+            raise ValueError("condition=True is not supported by the tinyasr backend")
+        if device is not None:
+            raise ValueError("device is not supported by the tinyasr backend, which runs on the CPU")
+
+        return TinyASRBackend(
+            language=language,
+            model=model,
+            chinese_conversion=chinese_conversion,
+            num_threads=num_threads,
+            sub_timestamps=sub_timestamps,
+        )
     elif backend == 'cohere-transcribe':
         from vad_transcribe_py.backends.cohere_transcribe import (
             COHERE_TRANSCRIBE_DEFAULT_MODEL,

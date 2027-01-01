@@ -52,7 +52,7 @@ logger = logging.getLogger(__name__)
 
 TRANSCRIBE_BACKENDS = (
     'whisper', 'moonshine', 'qwen-asr-rs', 'qwen-asr-mlx',
-    'nemotron-asr', 'cohere-transcribe',
+    'nemotron-asr', 'cohere-transcribe', 'tinyasr',
 )
 
 
@@ -986,19 +986,20 @@ def main():
                                    help='Output path for JSONL transcript (default: stdout)')
     parser_transcribe.add_argument('--language', type=str, default=None,
                                    help='Language code for transcription '
-                                        '(required for moonshine, optional for others). '
+                                        '(required for moonshine and tinyasr, optional for others). '
                                         'A language the backend or model does not support is an error; '
                                         'Cantonese (yue) needs whisper large-v3 or large-v3-turbo, '
-                                        'qwen-asr-rs, or qwen-asr-mlx.')
+                                        'qwen-asr-rs, qwen-asr-mlx, or tinyasr.')
     parser_transcribe.add_argument('--model', type=str, default=None,
                                    help='Model name (default: large-v3-turbo for whisper, '
                                         'mlx-community/Qwen3-ASR-0.6B-bf16 for qwen-asr-mlx, '
                                         'nvidia/nemotron-3.5-asr-streaming-0.6b for nemotron-asr, '
                                         'CohereLabs/cohere-transcribe-2.0 for cohere-transcribe, '
-                                        'auto-selected for moonshine). '
+                                        'auto-selected by language for moonshine and tinyasr). '
                                         'Local directory paths are accepted by whisper, qwen-asr-rs, nemotron-asr, '
                                         'and cohere-transcribe. '
-                                        'GGUF files are accepted only by qwen-asr-rs.')
+                                        'GGUF files are accepted only by qwen-asr-rs. '
+                                        'tinyasr takes a model ID such as en-ru-uk or a local .tzf file.')
     parser_transcribe.add_argument('--backend', type=str,
                                    choices=TRANSCRIBE_BACKENDS,
                                    default='whisper',
@@ -1011,7 +1012,7 @@ def main():
     parser_transcribe.add_argument('--threads', type=int, default=None,
                                    help='Number of CPU threads for inference '
                                         '(default: min(2, cpu_count) for moonshine, '
-                                        'none for other backends)')
+                                        'min(4, cpu_count) for tinyasr, none for other backends)')
     parser_transcribe.add_argument('--no-condition', action='store_true',
                                    help='Disable conditioning on previous segment output '
                                         '(whisper, qwen-asr-rs, and qwen-asr-mlx backends). '
@@ -1019,7 +1020,8 @@ def main():
                                         'for consistency.')
     parser_transcribe.add_argument('--no-sub-timestamps', action='store_true',
                                    help='Disable sub-sentence timestamp splitting '
-                                        '(whisper, nemotron-asr, and cohere-transcribe backends). Returns one segment per '
+                                        '(whisper, nemotron-asr, cohere-transcribe, and tinyasr backends). '
+                                        'Returns one segment per '
                                         'VAD segment instead of multiple timestamped chunks.')
     parser_transcribe.add_argument('--transcript-mode', type=str, choices=['verbatim', 'clean'], default=None,
                                    help='Transcript style for the cohere-transcribe backend: verbatim (default) '
@@ -1086,8 +1088,8 @@ def main():
                         f"--model {args.model} is a backend name, not a model; "
                         f"use --backend {args.model} instead"
                     )
-                if args.device is not None and args.backend == 'moonshine':
-                    parser.error('--device is not supported by the moonshine backend')
+                if args.device is not None and args.backend in ('moonshine', 'tinyasr'):
+                    parser.error(f'--device is not supported by the {args.backend} backend')
                 if args.transcript_mode is not None and args.backend != 'cohere-transcribe':
                     parser.error('--transcript-mode is only supported by the cohere-transcribe backend')
                 if args.singing_hold_threshold > args.singing_threshold:
@@ -1098,6 +1100,8 @@ def main():
                     num_threads = args.threads
                 elif args.backend == 'moonshine':
                     num_threads = min(2, os.cpu_count() or 1)
+                elif args.backend == 'tinyasr':
+                    num_threads = min(4, os.cpu_count() or 1)
                 else:
                     num_threads = None
                 if num_threads is not None:
