@@ -10,8 +10,6 @@ from filelock import FileLock
 from platformdirs import user_cache_dir
 from tqdm import tqdm
 
-from .models import ModelArch, STREAMING_ARCHS
-
 logger = logging.getLogger(__name__)
 
 APP_NAME = "moonshine_voice"
@@ -89,37 +87,27 @@ def _download_file(url: str, dest: Path, timeout: int = 30) -> Path:
     return dest
 
 
-def _get_components(arch: ModelArch) -> list[str]:
-    """Return the list of files to download for a given architecture.
-
-    The `*_with_attention.ort` decoders that English also publishes are left
-    out: they are only for word timestamps, which this backend does not produce.
-    """
-    if arch in STREAMING_ARCHS:
-        return [
-            "adapter.ort",
-            "cross_kv.ort",
-            "decoder_kv.ort",
-            "encoder.ort",
-            "frontend.model.ort",
-            "frontend.weights.ort",
-            "streaming_config.json",
-            "tokenizer.bin",
-        ]
-    return [
-        "encoder_model.ort",
-        "decoder_model_merged.ort",
-        "tokenizer.bin",
-    ]
+# The files of a model. The `*_with_attention.ort` decoders that English also
+# publishes are left out: they are only for word timestamps, which this backend
+# does not produce.
+MODEL_FILES = (
+    "adapter.ort",
+    "cross_kv.ort",
+    "decoder_kv.ort",
+    "encoder.ort",
+    "frontend.model.ort",
+    "frontend.weights.ort",
+    "streaming_config.json",
+    "tokenizer.bin",
+)
 
 
-def download_model(arch: ModelArch, download_url: str) -> str:
+def download_model(download_url: str) -> str:
     """Download model files and return the local model directory path."""
     cache_dir = get_cache_dir()
     model_folder_name = download_url.replace("https://", "")
     root_model_path = cache_dir / model_folder_name
-    components = _get_components(arch)
-    for component in components:
+    for component in MODEL_FILES:
         component_url = f"{download_url}/{component}"
         component_path = root_model_path / component
         _download_file(component_url, component_path)

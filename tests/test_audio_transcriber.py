@@ -11,8 +11,8 @@ from vad_transcribe_py.backends.qwen_asr_mlx import QwenASRMLXBackend
 from vad_transcribe_py.backends.qwen_rs import QwenASRRsBackend
 from vad_transcribe_py.backends.whisper import WhisperBackend, _resolve_whisper_model_id
 from vad_transcribe_py.vad_processor import (
-    MOONSHINE_NON_STREAMING_HARD_LIMIT_SECONDS,
-    MOONSHINE_STREAMING_HARD_LIMIT_SECONDS,
+    MOONSHINE_HARD_LIMIT_SECONDS,
+    MOONSHINE_SOFT_LIMIT_SECONDS,
     WHISPER_HARD_LIMIT_NO_SUB_TIMESTAMPS_SECONDS,
     WHISPER_HARD_LIMIT_SECONDS,
 )
@@ -151,10 +151,14 @@ def test_hard_limit_seconds_whisper_no_sub_timestamps():
     assert WHISPER_HARD_LIMIT_NO_SUB_TIMESTAMPS_SECONDS == 30
 
 
-def test_moonshine_hard_limits_from_model_config():
-    """Test that moonshine hard limits come from model config."""
-    assert MOONSHINE_STREAMING_HARD_LIMIT_SECONDS == 30
-    assert MOONSHINE_NON_STREAMING_HARD_LIMIT_SECONDS == 9
+def test_moonshine_limits(monkeypatch):
+    """Every Moonshine model has the same segment limits."""
+    from vad_transcribe_py.backends.moonshine import MoonshineBackend
+
+    monkeypatch.setattr(MoonshineBackend, "_load_moonshine", lambda _self, _model, _threads: None)
+    backend = MoonshineBackend(language="en")
+    assert backend.hard_limit_seconds == MOONSHINE_HARD_LIMIT_SECONDS == 30
+    assert backend.soft_limit_seconds == MOONSHINE_SOFT_LIMIT_SECONDS == 6.0
 
 
 def test_resolve_whisper_model_id():
@@ -167,43 +171,34 @@ def test_moonshine_resolve_model():
     """Test moonshine model resolution via models.py."""
     from vad_transcribe_py.moonshine.models import resolve_model
 
+    cdn = "https://download.moonshine.ai/model"
+
     # English defaults to small-streaming
-    name, lang, arch, is_streaming, url, hard_limit, soft_limit = resolve_model("en")
-    assert name == "small-streaming-en"
-    assert is_streaming is True
-    assert hard_limit == MOONSHINE_STREAMING_HARD_LIMIT_SECONDS
-    assert soft_limit == 6.0
-
+    assert resolve_model("en") == (
+        "small-streaming-en", "en", f"{cdn}/small-streaming-en/quantized_26_11_02"
+    )
     # Chinese has one model, tiny-streaming
-    name, lang, arch, is_streaming, url, hard_limit, soft_limit = resolve_model("zh")
-    assert name == "tiny-streaming-zh"
-    assert is_streaming is True
-    assert hard_limit == MOONSHINE_STREAMING_HARD_LIMIT_SECONDS
-    assert soft_limit == 6.0
-
+    assert resolve_model("zh") == (
+        "tiny-streaming-zh", "zh", f"{cdn}/tiny-streaming-zh/quantized_26_08_24"
+    )
     # Spanish defaults to small-streaming
-    name, lang, arch, is_streaming, url, hard_limit, soft_limit = resolve_model("es")
-    assert name == "small-streaming-es"
-    assert is_streaming is True
-    assert hard_limit == MOONSHINE_STREAMING_HARD_LIMIT_SECONDS
-    assert soft_limit == 6.0
-
-    # English keeps its non-streaming models
-    name, lang, arch, is_streaming, url, hard_limit, soft_limit = resolve_model("en", "base")
-    assert name == "base-en"
-    assert is_streaming is False
-    assert hard_limit == MOONSHINE_NON_STREAMING_HARD_LIMIT_SECONDS
+    assert resolve_model("es") == (
+        "small-streaming-es", "es", f"{cdn}/small-streaming-es/quantized_26_08_24"
+    )
 
     # Explicit model
-    name, *_ = resolve_model("en", "tiny")
-    assert name == "tiny-en"
+    name, *_ = resolve_model("en", "medium-streaming")
+    assert name == "medium-streaming-en"
     name, *_ = resolve_model("es", "tiny-streaming")
     assert name == "tiny-streaming-es"
 
 
-@pytest.mark.parametrize(("language", "model"), [("zh", "base"), ("zh", "tiny"), ("es", "base")])
-def test_moonshine_deprecated_models_are_gone(language, model):
-    """The non-streaming Chinese and Spanish models were removed with upstream's deprecation."""
+@pytest.mark.parametrize(
+    ("language", "model"),
+    [("en", "base"), ("en", "tiny"), ("zh", "base"), ("zh", "tiny"), ("es", "base")],
+)
+def test_moonshine_non_streaming_models_are_gone(language, model):
+    """The non-streaming models are not offered in any language."""
     from vad_transcribe_py.moonshine.models import resolve_model
 
     with pytest.raises(ValueError, match=f"Unknown model for language {language}: {model}"):
@@ -224,15 +219,12 @@ def test_moonshine_decodes_byte_fallback_tokens():
     assert decode_tokens([259, byte_ids[0]], vocab) == "\u738b\ufffd"
 
 
-def test_moonshine_streaming_files_use_split_frontend():
-    """Streaming models publish the frontend as a graph file plus a weights file."""
-    from vad_transcribe_py.moonshine.download import _get_components
-    from vad_transcribe_py.moonshine.models import ModelArch
+def test_moonshine_files_use_split_frontend():
+    """The models publish the frontend as a graph file plus a weights file."""
+    from vad_transcribe_py.moonshine.download import MODEL_FILES
 
-    streaming = _get_components(ModelArch.SMALL_STREAMING)
-    assert {"frontend.model.ort", "frontend.weights.ort"} <= set(streaming)
-    assert "frontend.ort" not in streaming
-    assert _get_components(ModelArch.BASE) == ["encoder_model.ort", "decoder_model_merged.ort", "tokenizer.bin"]
+    assert {"frontend.model.ort", "frontend.weights.ort"} <= set(MODEL_FILES)
+    assert "frontend.ort" not in MODEL_FILES
 
 
 def test_moonshine_resolve_model_invalid_language():

@@ -10,7 +10,6 @@ import numpy as np
 import numpy.typing as npt
 import onnxruntime as ort
 
-from .models import ModelArch
 from .tokenizer import decode_tokens, load_tokenizer
 
 logger = logging.getLogger(__name__)
@@ -50,159 +49,7 @@ def _make_session(path: str, num_threads: int | None = None) -> ort.InferenceSes
 
 
 # ---------------------------------------------------------------------------
-# Non-streaming transcriber (encoder_model.ort + decoder_model_merged.ort)
-# ---------------------------------------------------------------------------
-
-
-class _NonStreamingEngine:
-    """Loads encoder + merged decoder ONNX and runs auto-regressive decoding."""
-
-    def __init__(self, model_dir: str, token_limit_factor: float, num_threads: int | None = None):
-        self.token_limit_factor = token_limit_factor
-        self.vocab = load_tokenizer(os.path.join(model_dir, "tokenizer.bin"))
-
-        enc_path = os.path.join(model_dir, "encoder_model.ort")
-        dec_path = os.path.join(model_dir, "decoder_model_merged.ort")
-        self.encoder = _make_session(enc_path, num_threads)
-        self.decoder = _make_session(dec_path, num_threads)
-
-        # Discover decoder architecture from input metadata
-        dec_inputs = {inp.name: inp for inp in self.decoder.get_inputs()}
-        self._dec_input_names = set(dec_inputs.keys())
-
-        enc_input_names = [inp.name for inp in self.encoder.get_inputs()]
-        self._enc_input_name = enc_input_names[0]
-
-        # Detect KV cache structure from decoder inputs
-        kv_inputs = sorted(
-            n for n in self._dec_input_names if n.startswith("past_key_values.")
-        )
-
-        layer_indices = set()
-        for name in kv_inputs:
-            parts = name.split(".")
-            if len(parts) >= 2:
-                try:
-                    layer_indices.add(int(parts[1]))
-                except ValueError:
-                    pass
-        self.num_layers = max(layer_indices) + 1 if layer_indices else 0
-
-        self.num_kv_heads = 8
-        self.head_dim = 64
-        if kv_inputs:
-            sample_kv = dec_inputs[kv_inputs[0]]
-            shape = sample_kv.shape
-            if len(shape) >= 4:
-                if isinstance(shape[1], int):
-                    self.num_kv_heads = shape[1]
-                if isinstance(shape[3], int):
-                    self.head_dim = shape[3]
-
-        self._enc_hs_name = "encoder_hidden_states"
-        if self._enc_hs_name not in self._dec_input_names:
-            for name in self._dec_input_names:
-                if "encoder" in name and "past" not in name and "mask" not in name:
-                    self._enc_hs_name = name
-                    break
-
-        self._has_use_cache = "use_cache_branch" in self._dec_input_names
-        self._has_enc_mask = "encoder_attention_mask" in self._dec_input_names
-
-        self._decoder_kv_output_map: dict[str, int] = {}
-        self._encoder_kv_output_map: dict[str, int] = {}
-        for idx, oname in enumerate(
-            o.name for o in self.decoder.get_outputs()
-        ):
-            if idx == 0:
-                continue
-            past_name = oname.replace("present.", "past_key_values.")
-            if ".decoder." in past_name:
-                self._decoder_kv_output_map[past_name] = idx
-            elif ".encoder." in past_name:
-                self._encoder_kv_output_map[past_name] = idx
-
-        logger.info(
-            "Non-streaming engine: %d layers, %d heads, head_dim=%d",
-            self.num_layers, self.num_kv_heads, self.head_dim,
-        )
-
-    def transcribe(self, audio: npt.NDArray[np.float32]) -> str:
-        """Transcribe an audio array (1-D float32, 16kHz) to text."""
-        audio_input = audio[np.newaxis, :].astype(np.float32)
-
-        enc_feeds: dict[str, Any] = {self._enc_input_name: audio_input}
-        enc_input_names = {inp.name for inp in self.encoder.get_inputs()}
-        if "attention_mask" in enc_input_names:
-            enc_feeds["attention_mask"] = np.ones(
-                audio_input.shape, dtype=np.int64
-            )
-        enc_out = _run_session(self.encoder, enc_feeds)
-        hidden_states = enc_out[0]
-
-        enc_frames = hidden_states.shape[1]
-        max_tokens = max(2, int(len(audio) * self.token_limit_factor))
-
-        decoder_kv_cache = {}
-        encoder_kv_cache = {}
-        for layer in range(self.num_layers):
-            for kv_type in ("key", "value"):
-                decoder_name = f"past_key_values.{layer}.decoder.{kv_type}"
-                if decoder_name in self._dec_input_names:
-                    decoder_kv_cache[decoder_name] = np.zeros(
-                        (1, self.num_kv_heads, 0, self.head_dim),
-                        dtype=np.float32,
-                    )
-
-                encoder_name = f"past_key_values.{layer}.encoder.{kv_type}"
-                if encoder_name in self._dec_input_names:
-                    encoder_kv_cache[encoder_name] = np.zeros(
-                        (1, self.num_kv_heads, enc_frames, self.head_dim),
-                        dtype=np.float32,
-                    )
-
-        tokens: list[int] = []
-        input_ids = np.array([[BOS_TOKEN]], dtype=np.int64)
-
-        for step in range(max_tokens):
-            feeds = {
-                "input_ids": input_ids,
-                self._enc_hs_name: hidden_states,
-            }
-            feeds.update(decoder_kv_cache)
-            feeds.update(encoder_kv_cache)
-
-            if self._has_use_cache:
-                feeds["use_cache_branch"] = np.array([step > 0], dtype=bool)
-            if self._has_enc_mask:
-                feeds["encoder_attention_mask"] = np.ones(
-                    (1, enc_frames), dtype=np.int64
-                )
-
-            dec_out = _run_session(self.decoder, feeds)
-            logits = dec_out[0]
-            next_token = int(np.argmax(logits[0, -1]))
-
-            if next_token == EOS_TOKEN:
-                break
-
-            tokens.append(next_token)
-            input_ids = np.array([[next_token]], dtype=np.int64)
-
-            for past_name, out_idx in self._decoder_kv_output_map.items():
-                if past_name in decoder_kv_cache:
-                    decoder_kv_cache[past_name] = dec_out[out_idx]
-
-            if step == 0:
-                for past_name, out_idx in self._encoder_kv_output_map.items():
-                    if past_name in encoder_kv_cache:
-                        encoder_kv_cache[past_name] = dec_out[out_idx]
-
-        return decode_tokens(tokens, self.vocab)
-
-
-# ---------------------------------------------------------------------------
-# Streaming transcriber (frontend model + weights, encoder, adapter, cross_kv, decoder_kv)
+# Engine (frontend model + weights, encoder, adapter, cross_kv, decoder_kv)
 # ---------------------------------------------------------------------------
 
 
@@ -431,18 +278,13 @@ class Transcriber:
     def __init__(
         self,
         model_dir: str,
-        model_arch: ModelArch,
-        is_streaming: bool,
         strip_cjk_spaces: bool,
         token_limit_factor: float,
         num_threads: int | None = None,
     ):
         self.strip_cjk_spaces = strip_cjk_spaces
 
-        if is_streaming:
-            self._engine = _StreamingEngine(model_dir, token_limit_factor, num_threads)
-        else:
-            self._engine = _NonStreamingEngine(model_dir, token_limit_factor, num_threads)
+        self._engine = _StreamingEngine(model_dir, token_limit_factor, num_threads)
 
     def transcribe_chunk(self, audio: npt.NDArray[np.float32]) -> str:
         """Transcribe a single audio chunk (float32, 16kHz) to text."""

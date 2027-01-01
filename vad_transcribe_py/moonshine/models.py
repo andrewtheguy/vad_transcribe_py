@@ -1,49 +1,22 @@
 """Model registry and constants for Moonshine ONNX models.
 
-Trimmed to English, Chinese and Spanish. Chinese and Spanish have streaming
-models only: upstream deprecated their non-streaming ones.
+Trimmed to the streaming models for English, Chinese and Spanish. The older
+non-streaming models (upstream's `tiny` and `base`) are not supported.
 """
 
-from enum import IntEnum
 from typing import TypedDict
 
 from vad_transcribe_py._languages import UnsupportedLanguageError
-from vad_transcribe_py.vad_processor import (
-    MOONSHINE_NON_STREAMING_HARD_LIMIT_SECONDS,
-    MOONSHINE_NON_STREAMING_SOFT_LIMIT_SECONDS,
-    MOONSHINE_STREAMING_HARD_LIMIT_SECONDS,
-    MOONSHINE_STREAMING_SOFT_LIMIT_SECONDS,
-    TARGET_SAMPLE_RATE,
-)
+from vad_transcribe_py.vad_processor import TARGET_SAMPLE_RATE
 
 SAMPLE_RATE = TARGET_SAMPLE_RATE
 DEFAULT_LANGUAGE = "en"
 DEFAULT_MODEL = "small-streaming"
 
 
-class ModelArch(IntEnum):
-    TINY = 0
-    BASE = 1
-    TINY_STREAMING = 2
-    BASE_STREAMING = 3
-    SMALL_STREAMING = 4
-    MEDIUM_STREAMING = 5
-
-
-STREAMING_ARCHS = {
-    ModelArch.TINY_STREAMING,
-    ModelArch.BASE_STREAMING,
-    ModelArch.SMALL_STREAMING,
-    ModelArch.MEDIUM_STREAMING,
-}
-
-
 class _ModelEntry(TypedDict):
     model_name: str
-    model_arch: ModelArch
     download_url: str
-    hard_max_speech_seconds: int
-    soft_max_speech_seconds: float
 
 
 class _LanguageInfo(TypedDict):
@@ -51,21 +24,7 @@ class _LanguageInfo(TypedDict):
     models: list[_ModelEntry]
 
 
-def _moonshine_model(
-    model_name: str,
-    model_arch: ModelArch,
-    download_url: str,
-) -> _ModelEntry:
-    is_streaming = model_arch in STREAMING_ARCHS
-    return {
-        "model_name": model_name,
-        "model_arch": model_arch,
-        "download_url": download_url,
-        "hard_max_speech_seconds": MOONSHINE_STREAMING_HARD_LIMIT_SECONDS if is_streaming else MOONSHINE_NON_STREAMING_HARD_LIMIT_SECONDS,
-        "soft_max_speech_seconds": MOONSHINE_STREAMING_SOFT_LIMIT_SECONDS if is_streaming else MOONSHINE_NON_STREAMING_SOFT_LIMIT_SECONDS,
-    }
-
-# Streaming weights live in dated directories: upstream publishes re-quantized
+# The weights live in dated directories: upstream publishes re-quantized
 # weights in a new directory instead of overwriting, so each language moves on
 # its own. The model cache is keyed by URL, so a new directory is a new download.
 # Upstream list:
@@ -75,61 +34,35 @@ _EN_STREAMING_DIR = "quantized_26_11_02"
 _ZH_STREAMING_DIR = "quantized_26_08_24"
 _ES_STREAMING_DIR = "quantized_26_08_24"
 
+
+def _moonshine_model(model_name: str, weights_dir: str) -> _ModelEntry:
+    return {
+        "model_name": model_name,
+        "download_url": f"{_CDN}/{model_name}/{weights_dir}",
+    }
+
+
 # The first model of a language is its default, except English (DEFAULT_MODEL).
 MODEL_INFO: dict[str, _LanguageInfo] = {
     "en": {
         "english_name": "English",
         "models": [
-            _moonshine_model(
-                "medium-streaming-en",
-                ModelArch.MEDIUM_STREAMING,
-                f"{_CDN}/medium-streaming-en/{_EN_STREAMING_DIR}",
-            ),
-            _moonshine_model(
-                "small-streaming-en",
-                ModelArch.SMALL_STREAMING,
-                f"{_CDN}/small-streaming-en/{_EN_STREAMING_DIR}",
-            ),
-            _moonshine_model(
-                "base-en",
-                ModelArch.BASE,
-                f"{_CDN}/base-en/quantized/base-en",
-            ),
-            _moonshine_model(
-                "tiny-streaming-en",
-                ModelArch.TINY_STREAMING,
-                f"{_CDN}/tiny-streaming-en/{_EN_STREAMING_DIR}",
-            ),
-            _moonshine_model(
-                "tiny-en",
-                ModelArch.TINY,
-                f"{_CDN}/tiny-en/quantized/tiny-en",
-            ),
+            _moonshine_model("medium-streaming-en", _EN_STREAMING_DIR),
+            _moonshine_model("small-streaming-en", _EN_STREAMING_DIR),
+            _moonshine_model("tiny-streaming-en", _EN_STREAMING_DIR),
         ],
     },
     "zh": {
         "english_name": "Chinese",
         "models": [
-            _moonshine_model(
-                "tiny-streaming-zh",
-                ModelArch.TINY_STREAMING,
-                f"{_CDN}/tiny-streaming-zh/{_ZH_STREAMING_DIR}",
-            ),
+            _moonshine_model("tiny-streaming-zh", _ZH_STREAMING_DIR),
         ],
     },
     "es": {
         "english_name": "Spanish",
         "models": [
-            _moonshine_model(
-                "small-streaming-es",
-                ModelArch.SMALL_STREAMING,
-                f"{_CDN}/small-streaming-es/{_ES_STREAMING_DIR}",
-            ),
-            _moonshine_model(
-                "tiny-streaming-es",
-                ModelArch.TINY_STREAMING,
-                f"{_CDN}/tiny-streaming-es/{_ES_STREAMING_DIR}",
-            ),
+            _moonshine_model("small-streaming-es", _ES_STREAMING_DIR),
+            _moonshine_model("tiny-streaming-es", _ES_STREAMING_DIR),
         ],
     },
 }
@@ -162,12 +95,11 @@ def default_model_for_language(language: str) -> str:
 
 def resolve_model(
     language: str = DEFAULT_LANGUAGE, model: str | None = None
-) -> tuple[str, str, ModelArch, bool, str, int, float | None]:
-    """Resolve a language + scoped model name to model runtime settings.
+) -> tuple[str, str, str]:
+    """Resolve a language + scoped model name to a model.
 
     Returns:
-        (model_name, language, model_arch, is_streaming, download_url,
-         hard_max_speech_seconds, soft_max_speech_seconds)
+        (model_name, language, download_url)
     """
     if language.lower() not in MODEL_INFO:
         raise UnsupportedLanguageError(language, LANGUAGE_NAMES, 'moonshine')
@@ -180,17 +112,7 @@ def resolve_model(
     for model_info in MODEL_INFO[language]["models"]:
         if _scoped_model_name(language, model_info["model_name"]) != model:
             continue
-        arch = model_info["model_arch"]
-        is_streaming = arch in STREAMING_ARCHS
-        return (
-            model_info["model_name"],
-            language,
-            arch,
-            is_streaming,
-            model_info["download_url"],
-            model_info["hard_max_speech_seconds"],
-            model_info["soft_max_speech_seconds"],
-        )
+        return model_info["model_name"], language, model_info["download_url"]
 
     available = ", ".join(MODEL_NAMES_BY_LANGUAGE[language])
     raise ValueError(
