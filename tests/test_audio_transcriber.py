@@ -210,6 +210,20 @@ def test_moonshine_deprecated_models_are_gone(language, model):
         resolve_model(language, model)
 
 
+def test_moonshine_decodes_byte_fallback_tokens():
+    """A character spelled out as <0xXX> byte tokens is decoded, not dropped as special tokens."""
+    from vad_transcribe_py.moonshine.tokenizer import decode_tokens
+
+    vocab = [b"<unk>", b"<s>", b"</s>"] + [b"<0x%02X>" % byte for byte in range(256)]
+    vocab += ["\u2581\u738b".encode(), "\u5c0f".encode()]
+    byte_ids = [3 + byte for byte in "\u73a5".encode()]
+
+    assert decode_tokens([1, 259, 260, *byte_ids, 2], vocab) == "\u738b\u5c0f\u73a5"
+    # Special tokens are still skipped, and a cut-off character does not raise
+    assert decode_tokens([0, 1, 2], vocab) == ""
+    assert decode_tokens([259, byte_ids[0]], vocab) == "\u738b\ufffd"
+
+
 def test_moonshine_streaming_files_use_split_frontend():
     """Streaming models publish the frontend as a graph file plus a weights file."""
     from vad_transcribe_py.moonshine.download import _get_components
