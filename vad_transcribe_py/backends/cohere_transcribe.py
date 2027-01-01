@@ -14,6 +14,7 @@ import numpy as np
 import numpy.typing as npt
 import torch
 
+from vad_transcribe_py._languages import resolve_language
 from vad_transcribe_py._types import (
     TranscribedSegment,
     TranscriberBase,
@@ -38,8 +39,6 @@ COHERE_TRANSCRIBE_MODES: tuple[TranscriptMode, ...] = get_args(TranscriptMode)
 # Sentences longer than this (speech the model left unpunctuated) are split
 # into lines at the longest pauses.
 COHERE_TRANSCRIBE_MAX_LINE_SECONDS = 30.0
-# Codes people use for Cantonese. The model would write Mandarin for them.
-_CANTONESE_CODES = ("yue", "zh-hk", "zh-yue")
 # These marks always close a sentence. The tokenizer writes the full-width
 # ？ and ！ of Chinese and Japanese as ASCII, with no space after them.
 _SENTENCE_END = ("?", "!", "。", "？", "！", "؟", "۔")
@@ -48,23 +47,6 @@ _SENTENCE_END = ("?", "!", "。", "？", "！", "؟", "۔")
 # written ";" (the tokenizer turns U+037E into it).
 _SPACED_SENTENCE_END = (".", ";")
 _CLOSING_MARKS = "\"'”’」』）)】》"
-
-
-def resolve_language(language: str | None) -> str | None:
-    """Validate a language code for Cohere Transcribe. None means automatic detection."""
-    if language is None:
-        return None
-    if language.lower() in _CANTONESE_CODES:
-        raise ValueError(
-            f"Cohere Transcribe does not support Cantonese ('{language}'). "
-            "Use a backend that does: whisper, qwen-asr-rs, or qwen-asr-mlx."
-        )
-    if language not in COHERE_TRANSCRIBE_LANGUAGES:
-        raise ValueError(
-            f"Unrecognized language code '{language}' for Cohere Transcribe. "
-            f"Available: {', '.join(COHERE_TRANSCRIBE_LANGUAGES)}"
-        )
-    return language
 
 
 def _detect_device(device: str | None = None) -> str:
@@ -196,7 +178,10 @@ class CohereTranscribeBackend(TranscriberBase):
         transcript_mode: TranscriptMode = 'verbatim',
     ):
         # Fail on an unsupported language before downloading or loading the model.
-        super().__init__(resolve_language(language), chinese_conversion, num_threads)
+        super().__init__(
+            resolve_language(language, COHERE_TRANSCRIBE_LANGUAGES, 'cohere-transcribe'),
+            chinese_conversion, num_threads,
+        )
         if transcript_mode not in COHERE_TRANSCRIBE_MODES:
             raise ValueError(
                 f"Unsupported transcript mode '{transcript_mode}'. "

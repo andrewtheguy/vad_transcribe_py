@@ -6,6 +6,7 @@ Trimmed to English (streaming), Chinese and Spanish (non-streaming).
 from enum import IntEnum
 from typing import TypedDict
 
+from vad_transcribe_py._languages import UnsupportedLanguageError
 from vad_transcribe_py.vad_processor import (
     MOONSHINE_NON_STREAMING_HARD_LIMIT_SECONDS,
     MOONSHINE_NON_STREAMING_SOFT_LIMIT_SECONDS,
@@ -157,10 +158,9 @@ def resolve_model(
         (model_name, language, model_arch, is_streaming, download_url,
          hard_max_speech_seconds, soft_max_speech_seconds)
     """
+    if language.lower() not in MODEL_INFO:
+        raise UnsupportedLanguageError(language, LANGUAGE_NAMES, 'moonshine')
     language = language.lower()
-    if language not in MODEL_INFO:
-        available = ", ".join(LANGUAGE_NAMES)
-        raise ValueError(f"Unknown language: {language}. Available: {available}")
 
     if model is None:
         model = default_model_for_language(language)

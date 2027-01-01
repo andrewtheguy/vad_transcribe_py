@@ -235,7 +235,7 @@ def create_transcriber(
     elif backend == 'moonshine':
         from vad_transcribe_py.backends.moonshine import MoonshineBackend
 
-        if language is None:
+        if not language:
             raise ValueError("--language is required for the moonshine backend")
         if condition is True:
             raise ValueError("condition=True is not supported by the moonshine backend")
