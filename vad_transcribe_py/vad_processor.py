@@ -34,16 +34,14 @@ WHISPER_HARD_LIMIT_NO_SUB_TIMESTAMPS_SECONDS = 30
 WHISPER_SOFT_LIMIT_SECONDS = 6.0
 
 # Moonshine backend limits.
-# The streaming models decode a segment of up to 30s in full. Past that they
+# The models (all streaming ones) decode a segment of up to 30s in full. Past that they
 # stop early or loop: on 45s segments they lost about 12% of the words, on 60s
 # about 37% (measured 2026-12-31 on English, Chinese and Spanish, all sizes).
 # That matches how they are trained: on instances of 4 to 30 seconds (Moonshine
 # paper, arXiv:2410.15608, section 3.2; the streaming paper reuses that data).
 # Upstream documents no maximum; its own VAD cuts at 15s by default.
-MOONSHINE_STREAMING_HARD_LIMIT_SECONDS = 30
-MOONSHINE_STREAMING_SOFT_LIMIT_SECONDS = 6.0
-MOONSHINE_NON_STREAMING_HARD_LIMIT_SECONDS = 9
-MOONSHINE_NON_STREAMING_SOFT_LIMIT_SECONDS = 6.0
+MOONSHINE_HARD_LIMIT_SECONDS = 30
+MOONSHINE_SOFT_LIMIT_SECONDS = 6.0
 
 # Qwen backend limits
 QWEN_ASR_HARD_LIMIT_SECONDS = 60
