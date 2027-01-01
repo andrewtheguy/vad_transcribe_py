@@ -210,7 +210,9 @@ class SpeechDetector:
 
     def _speech_probability(self, audio: npt.NDArray[np.float32]) -> float:
         """Silero speech probability for one window."""
-        return self.vad_model.process(audio)
+        # The model takes a contiguous array; a strided view (one channel of
+        # stereo audio, say) is copied, anything else is passed as it is.
+        return self.vad_model.process(np.ascontiguousarray(audio))
 
     def _start_segment(
         self,

@@ -125,6 +125,19 @@ class TestSpeechDetector:
         with pytest.raises(ValueError, match="Audio length.*does not match window size"):
             detector.process_window(wrong_size_audio, 0.0)
 
+    def test_non_contiguous_window(self, detector):
+        """A window that is a strided view, such as one channel of stereo audio, is accepted."""
+        rng = np.random.default_rng(0)
+        stereo = rng.uniform(-0.1, 0.1, (detector._window_size_samples, 2)).astype(np.float32)
+        channel = stereo[:, 0]
+        assert not channel.flags.c_contiguous
+
+        detector.process_window(channel, 0.0)
+
+        detector.reset()
+        expected = SpeechDetector()._speech_probability(np.ascontiguousarray(channel))
+        assert detector._speech_probability(channel) == expected
+
     def test_single_non_speech_window(self, detector, mock_segment_callback):
         """Test processing a single non-speech window."""
         detector.on_segment_complete = mock_segment_callback
