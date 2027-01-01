@@ -16,7 +16,7 @@
 - **Flexible Backend Selection**: Choose between Whisper (default), Moonshine, Qwen3-ASR (Rust/MLX), Nemotron ASR, or Cohere Transcribe backends
 - **File Transcription**: Process audio files to JSON transcripts
 - **Split Mode**: Save detected speech segments as Opus files
-- **Multi-language Support**: Supports all languages available in OpenAI Whisper models
+- **Multi-language Support**: Supports all languages available in OpenAI Whisper models; a language the chosen backend or model lacks is rejected before the model loads
 - **CLI-Based**: Simple command-line interface for batch processing
 
 ## Quick Start
@@ -335,14 +335,14 @@ tmp/audio/
 
 ## Supported Languages
 
-Language support varies by backend:
+Language support varies by backend. A `--language` that the backend or model does not support exits with an error listing the supported codes, before any model weights are downloaded or loaded. Codes ignore case.
 
-- **Whisper**: All languages available in OpenAI Whisper models
+- **Whisper**: All languages available in OpenAI Whisper models, depending on `--model`: Cantonese (`yue`) needs `large-v3` or `large-v3-turbo` (the default), and the English-only models (`small.en`, …) accept only `en`
 - **Moonshine**: English (`en`), Chinese (`zh`), Spanish (`es`)
 - **Qwen3-ASR (Rust) / Qwen3-ASR (MLX)**: 30 languages — `zh`, `en`, `yue`, `ar`, `de`, `fr`, `es`, `pt`, `id`, `it`, `ko`, `ru`, `th`, `vi`, `ja`, `tr`, `hi`, `ms`, `nl`, `sv`, `da`, `fi`, `pl`, `cs`, `fil`, `fa`, `el`, `ro`, `hu`, `mk`
 - **Nemotron ASR**: Accepts the model's locale keys (`en`, `en-US`, `de-DE`, …) and bare codes such as `zh`/`ja` (mapped to the first matching locale); omit `--language` for automatic detection. Production-quality for ~30 of its 40 locales — see the model card
 
-- **Cohere Transcribe**: 14 languages — `ar`, `de`, `el`, `en`, `es`, `fr`, `it`, `ja`, `ko`, `nl`, `pl`, `pt`, `vi`, `zh` (Mandarin); omit `--language` for automatic detection. **Cantonese is not supported**: `--language yue` (also `zh-HK`, `zh-yue`) exits with an error instead of transcribing as Mandarin. With `--language` omitted, Cantonese audio is not detected and comes out as wrong Mandarin text, so use whisper, qwen-asr-rs, or qwen-asr-mlx for Cantonese
+- **Cohere Transcribe**: 14 languages — `ar`, `de`, `el`, `en`, `es`, `fr`, `it`, `ja`, `ko`, `nl`, `pl`, `pt`, `vi`, `zh` (Mandarin); omit `--language` for automatic detection. **Cantonese is not supported**: `--language yue` (also `zh-HK`, `zh-yue`) is rejected instead of being transcribed as Mandarin. With `--language` omitted, Cantonese audio is not detected and comes out as wrong Mandarin text, so use whisper, qwen-asr-rs, or qwen-asr-mlx for Cantonese
 
 **Chinese Character Conversion:** For Chinese language codes (`zh` and `yue`), you can optionally convert characters using `--chinese-conversion`:
 - `none` (default): No conversion, output as-is from Whisper

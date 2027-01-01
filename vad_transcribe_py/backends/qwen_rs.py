@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import numpy.typing as npt
 
+from vad_transcribe_py._languages import resolve_language
 from vad_transcribe_py._types import (
     TranscribedSegment,
     TranscriberBase,
@@ -73,7 +74,8 @@ class QwenASRRsBackend(TranscriberBase):
         device: str | None = None,
         condition: bool = True,
     ):
-        super().__init__(language, chinese_conversion, num_threads)
+        # Fail on an unsupported language before downloading or loading the model.
+        super().__init__(resolve_language(language, _LANGUAGE_MAP, 'qwen-asr-rs'), chinese_conversion, num_threads)
         if num_threads is not None:
             os.environ["RAYON_NUM_THREADS"] = str(num_threads)
         self._device = device or self._detect_device()
@@ -119,9 +121,7 @@ class QwenASRRsBackend(TranscriberBase):
     def transcribe(self, audio: npt.NDArray[np.float32], start_offset: float = 0.0) -> list[TranscribedSegment]:
         """Transcribe audio and return a single segment."""
         assert self._model is not None
-        qwen_language = _LANGUAGE_MAP.get(self.language) if self.language else None
-        if self.language and qwen_language is None:
-            raise ValueError(f"Unrecognized language code '{self.language}'. Available: {', '.join(_LANGUAGE_MAP)}")
+        qwen_language = _LANGUAGE_MAP[self.language] if self.language else None
 
         context = self._previous_text if self._condition else None
         used_prompt = context is not None and context != ""

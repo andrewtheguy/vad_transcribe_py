@@ -7,6 +7,7 @@ import numpy as np
 import numpy.typing as npt
 import torch
 
+from vad_transcribe_py._languages import resolve_language
 from vad_transcribe_py._types import (
     TranscribedSegment,
     TranscriberBase,
@@ -63,6 +64,29 @@ def _resolve_whisper_model_id(model: str) -> str:
     return f"openai/whisper-{model}"
 
 
+def _resolve_whisper_language(language: str | None, model: str, generation_config: Any) -> str | None:
+    """Map --language to the code *model* generates with. None means no language is passed.
+
+    Support depends on the model: only the large-v3 models have Cantonese, and the
+    English-only (``.en``) ones do not accept a language at all, not even ``en``.
+    """
+    if not language:
+        return None
+    from transformers.models.whisper.tokenization_whisper import TO_LANGUAGE_CODE
+
+    # Whisper also takes language names, such as "english".
+    code = TO_LANGUAGE_CODE.get(language.lower(), language)
+    code = _MODEL_LANGUAGE_OVERRIDES.get(model, {}).get(code.lower(), code)
+
+    if getattr(generation_config, "is_multilingual", None) is False:
+        resolve_language(code, ("en",), 'whisper', model)
+        return None
+    lang_to_id = getattr(generation_config, "lang_to_id", None)
+    if not lang_to_id:
+        return code  # the model does not list its languages
+    return resolve_language(code, [token.strip("<|>") for token in lang_to_id], 'whisper', model)
+
+
 class WhisperBackend(TranscriberBase):
     """Transcriber backend using Whisper via HuggingFace Transformers."""
 
@@ -110,7 +134,7 @@ class WhisperBackend(TranscriberBase):
     def _load_whisper(self) -> None:
         """Load Whisper model via HuggingFace Transformers pipeline."""
         try:
-            from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor, pipeline
+            from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor, GenerationConfig, pipeline
         except ImportError:
             raise ImportError(
                 "transformers is not installed. "
@@ -120,6 +144,13 @@ class WhisperBackend(TranscriberBase):
 
         model_id = _resolve_whisper_model_id(self.model)
         self._device, torch_dtype = _get_device_and_dtype(device=self._requested_device)
+
+        # Fail on an unsupported language before downloading or loading the weights.
+        try:
+            generation_config = GenerationConfig.from_pretrained(model_id)
+        except OSError:
+            generation_config = None  # no generation_config.json; a wrong model name fails below
+        self.language = _resolve_whisper_language(self.language, self.model, generation_config)
 
         model = AutoModelForSpeechSeq2Seq.from_pretrained(
             model_id, dtype=torch_dtype, low_cpu_mem_usage=True, use_safetensors=True
@@ -142,7 +173,7 @@ class WhisperBackend(TranscriberBase):
     def transcribe(self, audio: npt.NDArray[np.float32], start_offset: float = 0.0) -> list[TranscribedSegment]:
         """Transcribe audio and return segments with sub-sentence timestamps."""
         generate_kwargs: dict[str, Any] = {
-            "language": _MODEL_LANGUAGE_OVERRIDES.get(self.model, {}).get(self.language, self.language) if self.language else None,
+            "language": self.language or None,
             "condition_on_prev_tokens": True,
             # "compression_ratio_threshold": 1.35,
             # "logprob_threshold": -1.0,

@@ -16,6 +16,7 @@ import numpy as np
 import numpy.typing as npt
 import torch
 
+from vad_transcribe_py._languages import UnsupportedLanguageError
 from vad_transcribe_py._types import (
     TranscribedSegment,
     TranscriberBase,
@@ -82,25 +83,23 @@ def _dtype_for_device(device: str) -> torch.dtype:
     return torch.float32 if device == "cpu" else torch.float16
 
 
-def resolve_language(language: str | None, prompt_dictionary: dict[str, int]) -> str:
+def resolve_language(language: str | None, prompt_dictionary: dict[str, int], model: str) -> str:
     """Map a language code to a key the processor accepts.
 
-    None means automatic detection. Exact keys (``en``, ``de-DE``) pass through;
-    bare codes without an exact entry (``zh``, ``ja``) map to the first
-    ``<code>-XX`` locale in the prompt dictionary.
+    An omitted or empty language means automatic detection. Exact keys (``en``,
+    ``de-DE``) match ignoring case; bare codes without an exact entry (``zh``,
+    ``ja``) map to the first ``<code>-XX`` locale in the prompt dictionary.
     """
-    if language is None:
+    if not language:
         return _AUTO_LANGUAGE
-    if language in prompt_dictionary:
-        return language
-    prefix = f"{language}-"
+    wanted = language.lower()
     for key in prompt_dictionary:
-        if key.startswith(prefix):
+        if key.lower() == wanted:
             return key
-    raise ValueError(
-        f"Unrecognized language code '{language}' for Nemotron ASR. "
-        f"Available: {', '.join(sorted(prompt_dictionary))}"
-    )
+    for key in prompt_dictionary:
+        if key.lower().startswith(f"{wanted}-"):
+            return key
+    raise UnsupportedLanguageError(language, sorted(prompt_dictionary), 'nemotron-asr', model)
 
 
 @dataclass
@@ -351,6 +350,8 @@ class NemotronASRBackend(TranscriberBase):
             )
 
         self._processor = AutoProcessor.from_pretrained(self.model)
+        # Fail on an unsupported language before downloading or loading the weights.
+        self._get_language_key()
         self._model = AutoModelForRNNT.from_pretrained(
             self.model,
             dtype=_dtype_for_device(self._device),
@@ -358,12 +359,12 @@ class NemotronASRBackend(TranscriberBase):
         self._model.to(self._device)
         self._model.eval()
         logger.info("Nemotron ASR model loaded: %s on %s", self.model, self._device)
-        # Fail on an invalid language now, before any audio is streamed.
-        self._get_language_key()
 
     def _get_language_key(self) -> str:
         if self._language_key is None:
-            self._language_key = resolve_language(self.language, self._processor.prompt_dictionary)
+            self._language_key = resolve_language(
+                self.language, self._processor.prompt_dictionary, self.model
+            )
         return self._language_key
 
     def _decode(self, audio: npt.NDArray[np.float32]) -> list[_TimedToken]:

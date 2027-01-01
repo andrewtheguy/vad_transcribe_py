@@ -37,13 +37,14 @@ def stub_nemotron(monkeypatch):
 
 
 def test_resolve_language():
-    assert resolve_language(None, PROMPTS) == "auto"
-    assert resolve_language("en", PROMPTS) == "en"
-    assert resolve_language("de", PROMPTS) == "de"
-    assert resolve_language("zh", PROMPTS) == "zh-CN"
-    assert resolve_language("ja", PROMPTS) == "ja-JP"
-    with pytest.raises(ValueError, match="Unrecognized language code"):
-        resolve_language("xx", PROMPTS)
+    assert resolve_language(None, PROMPTS, "nemotron") == "auto"
+    assert resolve_language("en", PROMPTS, "nemotron") == "en"
+    assert resolve_language("de", PROMPTS, "nemotron") == "de"
+    assert resolve_language("zh", PROMPTS, "nemotron") == "zh-CN"
+    assert resolve_language("ZH-tw", PROMPTS, "nemotron") == "zh-TW"
+    assert resolve_language("ja", PROMPTS, "nemotron") == "ja-JP"
+    with pytest.raises(ValueError, match="Language 'xx' is not supported by the nemotron-asr backend"):
+        resolve_language("xx", PROMPTS, "nemotron")
 
 
 def test_timed_tokens_drops_blanks_and_tracks_frames():
@@ -203,7 +204,7 @@ def test_nemotron_invalid_language_fails_at_init(monkeypatch):
     monkeypatch.setitem(sys.modules, "transformers", transformers_module)
     monkeypatch.setattr("vad_transcribe_py.backends.nemotron_asr._detect_device", lambda _device=None: "cpu")
 
-    with pytest.raises(ValueError, match="Unrecognized language code"):
+    with pytest.raises(ValueError, match="Language 'xx' is not supported by the nemotron-asr backend"):
         NemotronASRBackend(language="xx")
     assert NemotronASRBackend(language="zh")._language_key == "zh-CN"
 

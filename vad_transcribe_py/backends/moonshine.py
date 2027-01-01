@@ -53,6 +53,7 @@ class MoonshineBackend(TranscriberBase):
         name, language, arch, is_streaming, url, hard_limit, soft_limit = resolve_model(
             self.language, model
         )
+        self.language = language
         self.model = name
         self._hard_limit_seconds = hard_limit
         self._soft_limit_seconds = soft_limit

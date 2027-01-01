@@ -7,9 +7,7 @@ import torch
 import vad_transcribe_py.audio_transcriber as audio_transcriber
 from vad_transcribe_py.backends.cohere_transcribe import (
     COHERE_TRANSCRIBE_DEFAULT_MODEL,
-    COHERE_TRANSCRIBE_LANGUAGES,
     CohereTranscribeBackend,
-    resolve_language,
     split_long_line,
     split_sentences,
     timed_pieces,
@@ -34,26 +32,12 @@ def stub_cohere(monkeypatch):
     )
 
 
-def test_resolve_language():
-    assert resolve_language(None) is None
-    for code in COHERE_TRANSCRIBE_LANGUAGES:
-        assert resolve_language(code) == code
-    with pytest.raises(ValueError, match="Unrecognized language code 'ru'"):
-        resolve_language("ru")
-
-
-@pytest.mark.parametrize("code", ["yue", "YUE", "zh-HK", "zh-yue"])
-def test_resolve_language_rejects_cantonese(code):
-    with pytest.raises(ValueError, match="does not support Cantonese"):
-        resolve_language(code)
-
-
 def test_cantonese_fails_before_the_model_loads(monkeypatch):
     def fail(_self):
         raise AssertionError("model must not load for an unsupported language")
 
     monkeypatch.setattr(CohereTranscribeBackend, "_load_model", fail)
-    with pytest.raises(ValueError, match="does not support Cantonese"):
+    with pytest.raises(ValueError, match="'yue' is not supported by the cohere-transcribe backend"):
         audio_transcriber.create_transcriber("yue", backend="cohere-transcribe")
 
 

@@ -197,7 +197,7 @@ def test_moonshine_resolve_model_invalid_language():
     """Test moonshine rejects unsupported language."""
     from vad_transcribe_py.moonshine.models import resolve_model
 
-    with pytest.raises(ValueError, match="Unknown language"):
+    with pytest.raises(ValueError, match="'fr' is not supported by the moonshine backend"):
         resolve_model("fr")
 
 
@@ -385,14 +385,6 @@ def test_qwen_mlx_transcribe_integration(monkeypatch):
     # Second call: _previous_text flows into system_prompt.
     _ = backend.transcribe(np.zeros(16000, dtype=np.float32))
     assert stub.generate_calls[1]["system_prompt"] == "hello mlx"
-
-
-def test_qwen_mlx_unknown_language_raises(stub_qwen_mlx):
-    """Test that an unrecognized language code surfaces ValueError at transcribe time."""
-    backend = QwenASRMLXBackend(language="xx")
-    backend._mlx_model = object()  # satisfy the assert in transcribe()
-    with pytest.raises(ValueError, match="Unrecognized language code"):
-        backend.transcribe(np.zeros(16000, dtype=np.float32))
 
 
 # ---------------------------------------------------------------------------

@@ -987,7 +987,9 @@ def main():
     parser_transcribe.add_argument('--language', type=str, default=None,
                                    help='Language code for transcription '
                                         '(required for moonshine, optional for others). '
-                                        'cohere-transcribe has no Cantonese and rejects yue.')
+                                        'A language the backend or model does not support is an error; '
+                                        'Cantonese (yue) needs whisper large-v3 or large-v3-turbo, '
+                                        'qwen-asr-rs, or qwen-asr-mlx.')
     parser_transcribe.add_argument('--model', type=str, default=None,
                                    help='Model name (default: large-v3-turbo for whisper, '
                                         'mlx-community/Qwen3-ASR-0.6B-bf16 for qwen-asr-mlx, '
