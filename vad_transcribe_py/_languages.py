@@ -23,6 +23,11 @@ class UnsupportedLanguageError(ValueError):
         super().__init__(f"{message} Supported: {', '.join(supported)}.")
 
 
+def is_cantonese_alias(language: str) -> bool:
+    """Whether *language* is a name for Cantonese other than its code, "yue"."""
+    return language.lower() in _CANTONESE_NAMES and language.lower() != "yue"
+
+
 def resolve_language(
     language: str | None, supported: Collection[str], backend: str, model: str | None = None,
 ) -> str | None:

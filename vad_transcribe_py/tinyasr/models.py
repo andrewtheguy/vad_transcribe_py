@@ -6,7 +6,7 @@ hashes below are that commit's own git blobs, read from GitHub's tree API, so a
 download can be checked without trusting anything but the commit.
 """
 
-from vad_transcribe_py._languages import UnsupportedLanguageError
+from vad_transcribe_py._languages import UnsupportedLanguageError, is_cantonese_alias
 
 BACKEND_NAME = "tinyasr"
 # The upstream commit the files come from. Keep it equal to
@@ -89,13 +89,19 @@ def resolve_model(language: str, model: str | None = None) -> str:
     A model ID names its languages, so one given without the language is refused
     here, before anything is downloaded. A local .tzf file is returned as is; its
     languages are only known once it is loaded.
+
+    Known limit: which variants a model has ("zh-Hant", "uz-Cyrl") is only known
+    once it is loaded, so a variant it lacks ("en-GB") is refused after the
+    download. The names for Cantonese that read as Chinese variants ("zh-HK",
+    "zh-yue") are refused here.
     """
     plain = plain_language(language)
+    alias = is_cantonese_alias(language)
     if model is not None:
-        if model in TINYASR_MODEL_IDS and plain not in model.split("-"):
+        if model in TINYASR_MODEL_IDS and (alias or plain not in model.split("-")):
             raise UnsupportedLanguageError(language, model.split("-"), BACKEND_NAME, model)
         return model
-    candidates = [model_id for model_id in TINYASR_MODEL_IDS if plain in model_id.split("-")]
+    candidates = [] if alias else [model_id for model_id in TINYASR_MODEL_IDS if plain in model_id.split("-")]
     if not candidates:
         raise UnsupportedLanguageError(language, supported_languages(), BACKEND_NAME)
     preferred = TINYASR_PREFERRED_MODELS.get(plain)

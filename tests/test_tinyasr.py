@@ -185,6 +185,24 @@ def test_resolve_model_rejects_a_model_id_without_the_language():
         resolve_model("ru", "en-es-it-pt")
 
 
+@pytest.mark.parametrize("language", ["zh-HK", "zh-yue", "Cantonese"])
+def test_resolve_model_rejects_a_name_for_cantonese_that_is_not_its_code(language):
+    # "zh-HK" reads as a variant of Chinese, and would otherwise pick the Mandarin model.
+    with pytest.raises(UnsupportedLanguageError, match=r"tinyasr backend\. For Cantonese, use --language yue\. Supported: "):
+        resolve_model(language)
+    with pytest.raises(UnsupportedLanguageError, match=r"with model zh\. For Cantonese, use --language yue with"):
+        resolve_model(language, "zh")
+    with pytest.raises(UnsupportedLanguageError, match=r"with model yue\. For Cantonese, use --language yue\."):
+        resolve_model(language, "yue")
+
+
+def test_tinyasr_rejects_a_name_for_cantonese_before_loading(stub_tinyasr):
+    with pytest.raises(UnsupportedLanguageError, match="For Cantonese, use --language yue"):
+        TinyASRBackend(language="zh-HK")
+    assert stub_tinyasr == []
+    assert TinyASRBackend(language="yue").model == "yue"
+
+
 def test_tinyasr_rejects_a_model_id_without_the_language_before_loading(stub_tinyasr):
     with pytest.raises(UnsupportedLanguageError, match="with model en-es-it-pt"):
         TinyASRBackend(language="ru", model="en-es-it-pt")
